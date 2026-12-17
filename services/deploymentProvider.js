@@ -42,4 +42,4 @@ class DeploymentProvider {
   }
 }
 
-export default new DeploymentProvider(process.env.DEPLOY_PROVIDER || 'railway');
+export default new DeploymentProvider(process.env.DEPLOY_PROVIDER || 'vps');
