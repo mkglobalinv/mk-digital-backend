@@ -2868,7 +2868,7 @@ export const approveDomainDeployment = async (req, res) => {
             request.status = 'Website Deployment';
             request.lifecycleStatus = 'Deployment Started';
             request.deploymentStatus = 'Pending';
-            request.provider = 'railway'; // Future proof
+            request.provider = deploymentProvider.providerName;
             await request.save();
 
             // 5. Notify the User

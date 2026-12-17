@@ -5,6 +5,7 @@
  */
 
 import railwayService from './railwayService.js';
+import vpsDomainService from './vpsDomainService.js';
 
 class DeploymentProvider {
   constructor(providerName = 'railway') {
@@ -15,6 +16,8 @@ class DeploymentProvider {
     switch (this.providerName.toLowerCase()) {
       case 'railway':
         return railwayService;
+      case 'vps':
+        return vpsDomainService;
       // Add future providers here
       // case 'vercel': return vercelService;
       // case 'cloudflare': return cloudflareService;
@@ -39,4 +42,4 @@ class DeploymentProvider {
   }
 }
 
-export default new DeploymentProvider('railway');
+export default new DeploymentProvider(process.env.DEPLOY_PROVIDER || 'railway');
