@@ -1,4 +1,5 @@
 import express from "express";
+import { adminCreateDomainRequest } from "../controllers/adminDomainController.js";
 import { 
   adminLogin,
   getDashboardStats,
@@ -1254,6 +1255,7 @@ router.post("/force-sync", requireOwner, forceSyncReseller);
 
 router.get("/domain-requests", requireOwner, getDomainRequests);
 router.put("/domain-requests/:id", requireOwner, updateDomainRequestStatus);
+router.post("/domain-requests", requireOwner, adminCreateDomainRequest);
 router.post("/domain-requests/:id/deploy", requireOwner, approveDomainDeployment);
 
 router.post("/diagnostics/email", requireOwner, executeEmailDiagnosticTest);

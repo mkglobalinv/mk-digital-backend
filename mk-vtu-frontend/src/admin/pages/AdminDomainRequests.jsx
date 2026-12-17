@@ -12,10 +12,39 @@ const AdminDomainRequests = () => {
     const [updatingId, setUpdatingId] = useState(null);
     const [msg, setMsg] = useState({ type: '', text: '' });
     const [editStates, setEditStates] = useState({});
+    const [resellers, setResellers] = useState([]);
+    const [newDomain, setNewDomain] = useState({ resellerId: '', domainName: '' });
+    const [adding, setAdding] = useState(false);
 
     useEffect(() => {
         fetchRequests();
+        API.get('/api/admin/resellers')
+            .then(r => setResellers(Array.isArray(r.data) ? r.data : (r.data?.data || [])))
+            .catch(() => {});
     }, []);
+
+    const addDomainForReseller = async () => {
+        if (!newDomain.resellerId || !newDomain.domainName.trim()) {
+            setMsg({ type: 'error', text: 'Select a reseller and enter the domain.' });
+            return;
+        }
+        if (!window.confirm(`Add and connect ${newDomain.domainName.trim()} for this reseller?`)) return;
+        setAdding(true);
+        setMsg({ type: '', text: '' });
+        try {
+            const created = await API.post('/api/admin/domain-requests', newDomain);
+            const id = created.data?.request?._id;
+            const dep = await API.post(`/api/admin/domain-requests/${id}/deploy`);
+            setMsg({ type: 'success', text: dep.data?.message || 'Domain added and deployment started.' });
+            setNewDomain({ resellerId: '', domainName: '' });
+            await fetchRequests();
+        } catch (err) {
+            setMsg({ type: 'error', text: err.response?.data?.message || 'Failed to add domain' });
+            await fetchRequests();
+        } finally {
+            setAdding(false);
+        }
+    };
 
     const fetchRequests = async () => {
         setLoading(true);
@@ -136,6 +165,28 @@ const AdminDomainRequests = () => {
                 scrollPaddingTop: '24px',
                 scrollBehavior: 'smooth'
             }}>
+                <div style={{ background: 'var(--bg-card)', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '20px', marginBottom: '24px', display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                    <div style={{ flex: '1 1 220px' }}>
+                        <label style={{ fontSize: '13px', fontWeight: 700, display: 'block', marginBottom: '6px' }}>Reseller</label>
+                        <select value={newDomain.resellerId} onChange={e => setNewDomain(p => ({ ...p, resellerId: e.target.value }))} style={{ width: '100%', padding: '10px', borderRadius: '10px', border: '1px solid #cbd5e1' }}>
+                            <option value="">Select reseller...</option>
+                            {resellers.map(r => (
+                                <option key={r._id} value={r._id}>{r.name || r.email}{r.subdomain ? ` (${r.subdomain})` : ''}</option>
+                            ))}
+                        </select>
+                    </div>
+                    <div style={{ flex: '1 1 220px' }}>
+                        <label style={{ fontSize: '13px', fontWeight: 700, display: 'block', marginBottom: '6px' }}>Custom domain</label>
+                        <input type="text" placeholder="example.com" value={newDomain.domainName} onChange={e => setNewDomain(p => ({ ...p, domainName: e.target.value }))} style={{ width: '100%', padding: '10px', borderRadius: '10px', border: '1px solid #cbd5e1' }} />
+                    </div>
+                    <button className="admin-btn" onClick={addDomainForReseller} disabled={adding} style={{ borderRadius: '12px', padding: '10px 20px' }}>
+                        {adding ? 'Adding...' : 'Add & Connect Domain'}
+                    </button>
+                    <div style={{ flexBasis: '100%', fontSize: '12.5px', color: 'var(--text-light)' }}>
+                        After adding, point the domain's A records (@ and www) to your server IP. SSL is issued automatically once DNS resolves.
+                    </div>
+                </div>
+
                 {msg.text && (
                     <div className={`admin-alert ${msg.type}`} style={{ marginBottom: '24px', borderRadius: '16px' }}>
                         {msg.type === 'success' ? <CheckCircle size={16} /> : <AlertTriangle size={16} />}
