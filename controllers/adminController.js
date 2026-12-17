@@ -105,6 +105,68 @@ export const migrateExistingTrialsTo3Days = async () => {
 // --- AUTHENTICATION HARDENING ---
 
 /**
+ * Admin login OTP is mandatory unless ADMIN_LOGIN_OTP_REQUIRED is exactly
+ * "false" (case-insensitive). Read on every login. Intended only as a
+ * temporary switch while email delivery is being configured; set it back to
+ * "true" (or remove it) and restart to make OTP mandatory again. Deliberately
+ * env-only: it cannot be changed from the admin dashboard.
+ */
+export const isAdminLoginOtpRequired = () =>
+    String(process.env.ADMIN_LOGIN_OTP_REQUIRED ?? "true").trim().toLowerCase() !== "false";
+
+if (!isAdminLoginOtpRequired()) {
+    console.warn("[AdminSecurity] WARNING: ADMIN_LOGIN_OTP_REQUIRED=false -- admin login OTP is temporarily DISABLED. Set it to true to restore mandatory OTP.");
+}
+
+/**
+ * What happens once the OTP step is satisfied (verified in step 2, or skipped
+ * by the temporary flag): security question if the admin has set them,
+ * otherwise a full session token with a prompt to set them up.
+ */
+const continueAdminLoginAfterOtp = async (user, res, { ip, userAgent, activityStatus }) => {
+    const secret = process.env.JWT_SECRET || 'mk_sub_data_secret_2024_premium';
+
+    // Security Tracking
+    if (!user.loginActivity) user.loginActivity = [];
+    user.loginActivity.unshift({ ip, device: userAgent, status: activityStatus, timestamp: new Date() });
+    if (user.loginActivity.length > 20) user.loginActivity.pop();
+    await user.save();
+
+    if (!user.adminSecurityQuestionsSet) {
+        const token = jwt.sign(
+            { id: user._id, role: user.role, email: user.email, securityVerified: true }, 
+            secret, 
+            { expiresIn: '264m' }
+        );
+        
+        await Session.create({ userId: user._id, token, deviceInfo: userAgent });
+
+        await sendAdminLoginAlert(user.email, { status: 'success', ip, device: userAgent, timestamp: new Date() });
+        
+        return res.json({ 
+            token, 
+            user: { id: user._id, name: user.name, email: user.email, role: user.role },
+            securitySetupRequired: true 
+        });
+    }
+
+    const step2Token = jwt.sign(
+        { id: user._id, step: 2, ip, device: userAgent }, 
+        secret, 
+        { expiresIn: '15m' }
+    );
+
+    const randomQ = user.securityQuestions[Math.floor(Math.random() * user.securityQuestions.length)];
+
+    return res.json({ 
+        message: "OTP Verified. Final security challenge required.", 
+        partialToken: step2Token,
+        step: 3,
+        question: randomQ.question
+    });
+};
+
+/**
  * Step 1: Email/Password Verification
  * Returns a partial token and sends OTP
  */
@@ -175,6 +237,21 @@ export const adminLogin = async (req, res) => {
     user.loginActivity.unshift({ ip, device: userAgent, status: 'step1_success', timestamp: new Date() });
     if (user.loginActivity.length > 20) user.loginActivity.pop();
     await user.save();
+
+    // TEMPORARY: OTP step switched off with ADMIN_LOGIN_OTP_REQUIRED=false.
+    // The password check above, lockout, security question and login alerts
+    // all still apply; only OTP generation and its email are skipped.
+    if (!isAdminLoginOtpRequired()) {
+        console.warn(`[AdminSecurity] OTP step SKIPPED for ${user.email} (ADMIN_LOGIN_OTP_REQUIRED=false).`);
+        await AdminLog.create({
+            adminId: user._id,
+            action: 'ADMIN_LOGIN_OTP_BYPASSED',
+            details: { email: user.email, ip, device: userAgent, reason: 'ADMIN_LOGIN_OTP_REQUIRED=false' },
+            ipAddress: ip,
+            userAgent
+        });
+        return await continueAdminLoginAfterOtp(user, res, { ip, userAgent, activityStatus: 'otp_bypassed' });
+    }
 
     // Generate OTP
     const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
@@ -259,43 +336,7 @@ export const adminLoginStep2 = async (req, res) => {
 
         await OTP.deleteOne({ _id: otpRecord._id });
 
-        // Security Tracking
-        user.loginActivity.unshift({ ip, device: userAgent, status: 'otp_verified', timestamp: new Date() });
-        if (user.loginActivity.length > 20) user.loginActivity.pop();
-        await user.save();
-
-        if (!user.adminSecurityQuestionsSet) {
-            const token = jwt.sign(
-                { id: user._id, role: user.role, email: user.email, securityVerified: true }, 
-                secret, 
-                { expiresIn: '264m' }
-            );
-            
-            await Session.create({ userId: user._id, token, deviceInfo: userAgent });
-
-            await sendAdminLoginAlert(user.email, { status: 'success', ip, device: userAgent, timestamp: new Date() });
-            
-            return res.json({ 
-                token, 
-                user: { id: user._id, name: user.name, email: user.email, role: user.role },
-                securitySetupRequired: true 
-            });
-        }
-
-        const step2Token = jwt.sign(
-            { id: user._id, step: 2, ip, device: userAgent }, 
-            secret, 
-            { expiresIn: '15m' }
-        );
-
-        const randomQ = user.securityQuestions[Math.floor(Math.random() * user.securityQuestions.length)];
-
-        res.json({ 
-            message: "OTP Verified. Final security challenge required.", 
-            partialToken: step2Token,
-            step: 3,
-            question: randomQ.question
-        });
+        return await continueAdminLoginAfterOtp(user, res, { ip, userAgent, activityStatus: 'otp_verified' });
 
     } catch (err) {
         res.status(401).json({ message: "Security session expired. Please restart login." });

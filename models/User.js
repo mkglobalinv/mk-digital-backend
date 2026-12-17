@@ -117,7 +117,7 @@ const userSchema = new mongoose.Schema({
   loginActivity: [{
     ip: String,
     device: String,
-    status: { type: String, enum: ['success', 'failed', 'suspicious', 'step1_success', 'otp_verified', 'failed_security_answer'], default: 'success' },
+    status: { type: String, enum: ['success', 'failed', 'suspicious', 'step1_success', 'otp_verified', 'otp_bypassed', 'failed_security_answer'], default: 'success' },
     timestamp: { type: Date, default: Date.now }
   }],
   // Admin-Only Security Hardening

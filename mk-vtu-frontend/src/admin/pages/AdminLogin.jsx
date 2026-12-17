@@ -42,8 +42,18 @@ const AdminLogin = ({ setAdminToken, setAdminUser }) => {
     setError('');
     try {
       const res = await API.post('/api/admin/login', { email, password });
-      setPartialToken(res.data.partialToken);
-      setStep(2);
+      // When the server has the OTP step switched off (ADMIN_LOGIN_OTP_REQUIRED=false)
+      // it answers with the next step directly: a session token, or the security question.
+      if (res.data.token) {
+        completeLogin(res.data);
+      } else if (res.data.step === 3) {
+        setPartialToken(res.data.partialToken);
+        setSecurityQuestion(res.data.question);
+        setStep(3);
+      } else {
+        setPartialToken(res.data.partialToken);
+        setStep(2);
+      }
     } catch (err) {
       setError(err.response?.data?.message || 'Login failed');
     } finally {
