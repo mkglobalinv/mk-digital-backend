@@ -363,11 +363,11 @@ export const generateAppAssets = async (user, jobId = null) => {
                         gradleCmd = 'gradle.bat';
                     }
                     
-                    const buildCmd = `${gradleCmd} assembleRelease bundleRelease --console=plain --no-daemon`;
+                    const buildCmd = `${isWindows ? '' : 'exec '}${gradleCmd} assembleRelease bundleRelease --console=plain --no-daemon`;
                     console.log(`[AssetGen] Executing dynamic native build: ${buildCmd}`);
                     
                     // Execute Gradle and DO NOT swallow errors. A failed build must stop the pipeline.
-                    await runExecAsync(buildCmd, { cwd: buildDir, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, JAVA_OPTS: '-Xmx1536m' } });
+                    await runExecAsync(buildCmd, { cwd: buildDir, timeout: 22 * 60 * 1000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, JAVA_OPTS: '-Xmx1536m' } });
                     
                     let sourceApk = path.join(buildDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
                     if (!fs.existsSync(sourceApk)) sourceApk = path.join(buildDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release-unsigned.apk');
@@ -387,11 +387,16 @@ export const generateAppAssets = async (user, jobId = null) => {
                         fs.copyFileSync(path.join(userAssetsDir, 'app-release.apk'), path.join(privDir, `${brandName}-release.apk`));
                         fs.copyFileSync(path.join(userAssetsDir, 'icon-512x512.png'), path.join(privDir, 'store-assets', 'icon-512.png'));
                         fs.copyFileSync(path.join(userAssetsDir, 'feature_graphic.png'), path.join(privDir, 'store-assets', 'feature-graphic.png'));
+                        await updateJob("Capturing app screenshots", 85, "Taking phone screenshots of your live app site...");
+                        const shotCount = await captureStoreScreenshots(tenantDomain, path.join(privDir, 'store-assets', 'screenshots'));
                         generateStoreDocs(path.join(privDir, 'documents'), {
+                            screenshotsIncluded: shotCount,
                             appName, packageName, versionName, versionCode, brand: brandName, tenantDomain,
                             supportEmail: user.branding?.contactEmail || user.email,
                             primaryColor, sha256: signing?.sha256
                         });
+                        // Public privacy-policy page for this reseller's site (served at /privacy-policy by server.js)
+                        fs.copyFileSync(path.join(privDir, 'documents', '03-privacy-policy.html'), path.join(APP_BUILDS_DIR, String(user._id), 'privacy-policy.html'));
                         const archiverModule = await import('archiver');
                         const ZipArchive = archiverModule.ZipArchive || archiverModule.default?.ZipArchive;
                         const zipPath = path.join(privDir, `${brandName}-playstore-package-v${versionCode}.zip`);
@@ -591,6 +596,35 @@ export const generateAppAssets = async (user, jobId = null) => {
 /**
  * Helper to copy directories recursively
  */
+/**
+ * Real phone screenshots (1080x1920) of the reseller's live site, for the Play Store listing.
+ * Optional: needs `playwright` + Chromium on the server; returns 0 when unavailable.
+ */
+async function captureStoreScreenshots(domain, outDir) {
+    let chromium;
+    try { ({ chromium } = await import('playwright')); } catch { return 0; }
+    fs.mkdirSync(outDir, { recursive: true });
+    let browser, count = 0;
+    try {
+        browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
+        const ctx = await browser.newContext({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+        const page = await ctx.newPage();
+        for (const [name, route] of [['home', '/'], ['login', '/login'], ['signup', '/signup']]) {
+            try {
+                await page.goto(`https://${domain}${route}`, { waitUntil: 'networkidle', timeout: 30000 });
+                await page.waitForTimeout(1500);
+                await page.screenshot({ path: path.join(outDir, `screenshot_${count + 1}_${name}.png`) });
+                count++;
+            } catch (e) { console.warn(`[AssetGen] Screenshot ${name} skipped: ${e.message}`); }
+        }
+    } catch (e) {
+        console.warn('[AssetGen] Screenshot capture unavailable:', e.message);
+    } finally {
+        if (browser) await browser.close().catch(() => {});
+    }
+    return count;
+}
+
 function copyRecursiveSync(src, dest) {
     const exists = fs.existsSync(src);
     const stats = exists && fs.statSync(src);

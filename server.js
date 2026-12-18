@@ -204,6 +204,20 @@ app.get("/reseller-assets/:brandName/:filename", async (req, res, next) => {
 });
 
 // Serve Reseller Assets with optimization headers
+// Public privacy policy for reseller apps (Google Play requires a live URL): https://<tenant-domain>/privacy-policy
+app.get("/privacy-policy", async (req, res, next) => {
+    try {
+        const host = String(req.hostname || '').toLowerCase().replace(/^www\./, '');
+        if (!host || host === '9jasub.com' || host === 'localhost') return next();
+        const sub = host.endsWith('.9jasub.com') ? host.slice(0, -'.9jasub.com'.length) : null;
+        const tenant = await User.findOne(sub ? { subdomain: sub } : { customDomain: host }).select('_id');
+        if (!tenant) return next();
+        const file = path.join(process.cwd(), 'app-builds', String(tenant._id), 'privacy-policy.html');
+        if (!fs.existsSync(file)) return next();
+        res.type('html').sendFile(file);
+    } catch (e) { next(); }
+});
+
 app.use("/reseller-assets", express.static(path.join(process.cwd(), "reseller-assets"), {
     maxAge: '1d',
     etag: true,

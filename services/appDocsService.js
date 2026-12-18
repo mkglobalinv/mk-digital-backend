@@ -57,7 +57,7 @@ ${full}
 ## Graphics
 - App icon 512x512: store-assets/icon-512.png
 - Feature graphic 1024x500: store-assets/feature-graphic.png
-- Phone screenshots (2-8, REQUIRED): take real screenshots of your app on a phone. Generated mock-ups are not accepted by Google.
+${a.screenshotsIncluded ? `- Phone screenshots (2-8, REQUIRED): ${a.screenshotsIncluded} real screenshots of your live app site are included in store-assets/screenshots/ (1080x1920). Upload them; add more of your own if you like.` : `- Phone screenshots (2-8, REQUIRED): take real screenshots of your app on a phone. Generated mock-ups are not accepted by Google.`}
 `);
 
     w('03-privacy-policy.html', `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(a.appName)} Privacy Policy</title>
@@ -122,7 +122,7 @@ Biometrics: handled by the phone OS; not collected by the app.
 2. Create app > name "${a.appName}", language, App, Free.
 3. Make sure ${site}/privacy-policy is live (publish 03-privacy-policy.html there).
 4. Complete: App access, Ads, Content rating, Target audience, Data safety (use files 04 and 05).
-5. Store listing: copy text from 02-store-listing.md, upload icon, feature graphic and 2+ real phone screenshots.
+5. Store listing: copy text from 02-store-listing.md, upload icon, feature graphic and 2+ phone screenshots (see store-assets/screenshots if included, otherwise take your own).
 6. Production or Testing > Create release > keep "Play App Signing" ON > upload \`${a.brand}-release.aab\`.
 7. Roll out. Review usually takes from a few hours to several days.
 

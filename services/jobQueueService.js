@@ -11,7 +11,7 @@ import Notification from "../models/Notification.js";
 
 class AppJobQueue {
     constructor() {
-        this.concurrency = process.env.ENABLE_EXPERIMENTAL_NATIVE_GRADLE === 'true' ? 1 : 3; // Gradle builds are RAM-heavy
+        this.concurrency = Number(process.env.APP_BUILD_CONCURRENCY) || (process.env.ENABLE_EXPERIMENTAL_NATIVE_GRADLE === 'true' ? 1 : 3); // real Gradle builds run strictly one at a time
         this.activeJobs = 0;
         this.isProcessing = false;
         this.pollInterval = 5000; // Poll every 5 seconds
@@ -81,7 +81,7 @@ class AppJobQueue {
                     },
                     $push: { buildLogs: "Worker picked up job. Starting build sequence..." }
                 },
-                { sort: { createdAt: 1 }, returnDocument: 'after' }
+                { sort: { queuedAt: 1, createdAt: 1 }, returnDocument: 'after' }
             );
 
             if (job) {
@@ -153,6 +153,7 @@ class AppJobQueue {
             if (updatedJob && updatedJob.attempts < updatedJob.maxAttempts) {
                 await AppBuildJob.findByIdAndUpdate(job._id, {
                     status: "queued",
+                    queuedAt: new Date(), // a retry goes to the back of the line
                     stage: "Queued for Retry",
                     $push: { buildLogs: `[System] Warning: ${err.message}. Re-queuing (${updatedJob.attempts + 1}/${updatedJob.maxAttempts}).` }
                 });
@@ -240,6 +241,7 @@ class AppJobQueue {
             appName,
             packageName,
             status: "queued",
+            queuedAt: new Date(),
             stage: "Queued for background compilation",
             progressPct: 0,
             buildLogs: ["Job submitted to automated build engine..."]

@@ -206,7 +206,26 @@ const ResellerApp = ({ user, refreshUser }) => {
         }
     };
 
-    const isEnabled = user?.resellerTier === 'premium' || user?.role === 'admin';
+    const isEnabled = ['premium', 'vip'].includes(user?.resellerTier) || user?.role === 'admin';
+
+    // Live build progress + queue position while the server builds apps one after another
+    const BUILDING_STATUSES = ['Generating...', 'Sending to Builder...', 'Build in Progress...', 'Building Application', 'Generating Assets', 'Packaging App'];
+    const [buildInfo, setBuildInfo] = useState(null);
+    useEffect(() => {
+        if (!isEnabled || !BUILDING_STATUSES.includes(requestData?.status)) { setBuildInfo(null); return; }
+        let stop = false;
+        const tick = async () => {
+            try {
+                const r = await API.get('/api/reseller/build-status');
+                if (stop) return;
+                setBuildInfo({ job: r.data.job, queue: r.data.queue });
+                if (['completed', 'failed'].includes(r.data.job?.status)) fetchRequestStatus();
+            } catch (e) { /* keep polling */ }
+        };
+        tick();
+        const t = setInterval(tick, 5000);
+        return () => { stop = true; clearInterval(t); };
+    }, [requestData?.status, isEnabled]);
 
     const downloadArtifact = async (kind) => {
         setMsg({ type: '', text: '' });
@@ -694,6 +713,21 @@ const ResellerApp = ({ user, refreshUser }) => {
                                 <div className={`operations-notes-card ${isErrorStatus ? 'critical' : 'info'}`}>
                                     <span className="notes-tag">Operations Feedback</span>
                                     <p>{requestData.adminNotes}</p>
+                                </div>
+                            )}
+
+                            {buildInfo?.job && ['queued', 'processing'].includes(buildInfo.job.status) && (
+                                <div className="ready-artifact-card animate-bounce-in">
+                                    <h3>{buildInfo.job.status === 'queued' ? `You are in the build queue - position ${buildInfo.queue?.position ?? 1}` : 'Building your app now'}</h3>
+                                    <p>
+                                        {buildInfo.job.status === 'queued'
+                                            ? `${buildInfo.queue?.ahead ?? 0} app(s) ahead of you. Estimated wait: about ${buildInfo.queue?.etaMinutes ?? 8} minutes. You can close this page - we will build it automatically.`
+                                            : (buildInfo.job.stage || 'Working...')}
+                                    </p>
+                                    <div style={{ background: '#e5e7eb', borderRadius: 8, height: 10, overflow: 'hidden', margin: '12px 0' }}>
+                                        <div style={{ width: `${buildInfo.job.progressPct || 0}%`, height: '100%', background: '#2563EB', transition: 'width .5s' }} />
+                                    </div>
+                                    <small>{buildInfo.job.progressPct || 0}% complete</small>
                                 </div>
                             )}
 

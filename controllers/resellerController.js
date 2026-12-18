@@ -16,6 +16,8 @@ import { jobQueue } from "../services/jobQueueService.js";
 import fs from "fs";
 import path from "path";
 import { APP_BUILDS_DIR } from "../services/appAssetService.js";
+import { canBuildApps } from "../middlewares/tierMiddleware.js";
+import { resolvePackageName } from "../services/packageNameService.js";
 import socketService from "../services/socketService.js";
 import { getAnalyticsFromSupabase } from "../services/supabaseAnalytics.js";
 import { insertLedgerEntry } from "../services/supabaseLedger.js";
@@ -1040,15 +1042,15 @@ export const saveAppSettings = async (req, res) => {
         const user = await User.findById(req.user.id);
         
         // Feature gate
-        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
-            return res.status(403).json({ message: "Mobile app building is a Premium reseller feature.", upgradeRequired: true });
+        if (!canBuildApps(user)) {
+            return res.status(403).json({ message: "Mobile app building is a Premium / VIP reseller feature.", upgradeRequired: true });
         }
 
         // Clean and update settings
         const newSettings = req.body.appSettings || {};
         
         const cleanName = (newSettings.appName || user.branding?.siteName || 'app').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const packageName = newSettings.packageName || `com.ninejasub.${cleanName || 'app'}`;
+        const packageName = await resolvePackageName(user._id, user.branding?.siteName || newSettings.appName || cleanName);
 
         const job = await jobQueue.enqueueJob(
             user._id, 
@@ -1111,7 +1113,7 @@ export const triggerAssetRegeneration = async (req, res) => {
         }
         
         const cleanName = user.appSettings.appName.toLowerCase().replace(/[^a-z0-9]/g, '');
-        const packageName = user.appSettings.packageName || `com.ninejasub.${cleanName || 'app'}`;
+        const packageName = await resolvePackageName(user._id, user.branding?.siteName || user.appSettings.appName || cleanName);
 
         const job = await jobQueue.enqueueJob(
             user._id,
@@ -1168,9 +1170,21 @@ export const getBuildStatus = async (req, res) => {
             });
         }
 
+        let queue = null;
+        if (job && job.status === 'queued') {
+            const processing = await AppBuildJob.countDocuments({ status: 'processing' });
+            const waitingAhead = await AppBuildJob.countDocuments({ status: 'queued', queuedAt: { $lt: job.queuedAt || job.createdAt } });
+            const recent = await AppBuildJob.find({ status: 'completed', 'performance.generationDurationMs': { $gt: 0 } })
+                .sort({ completedAt: -1 }).limit(10).select('performance.generationDurationMs');
+            const avgMin = recent.length ? Math.max(2, Math.round(recent.reduce((t, j) => t + j.performance.generationDurationMs, 0) / recent.length / 60000)) : 8;
+            const ahead = processing + waitingAhead;
+            queue = { position: ahead + 1, ahead, etaMinutes: (ahead + 1) * avgMin };
+        }
+
         res.json({
             status: 'success',
             job: job || { status: 'idle', stage: 'No active builds', progressPct: 0, buildLogs: [] },
+            queue,
             appSettings: user?.appSettings || {}
         });
     } catch (err) {
@@ -1193,8 +1207,8 @@ export const getBuildHistory = async (req, res) => {
 export const submitAppRequest = async (req, res) => {
     try {
         const user = await User.findById(req.user.id);
-        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
-            return res.status(403).json({ message: "Mobile app building is a Premium reseller feature.", upgradeRequired: true });
+        if (!canBuildApps(user)) {
+            return res.status(403).json({ message: "Mobile app building is a Premium / VIP reseller feature.", upgradeRequired: true });
         }
 
         const { appName, logo, primaryColor, accentColor, splashScreen, supportEmail, notes } = req.body;
@@ -1211,8 +1225,8 @@ export const submitAppRequest = async (req, res) => {
 
         // Hybrid Managed Studio Precomputed Properties
         const cleanAppNameStr = (appName || 'app').toLowerCase().replace(/[^a-z0-9]/g, '');
-        // The package name must never change after the first Play Store upload, so reuse it once set
-        const computedPackageName = user.appSettings?.packageName || `com.ninejasub.${cleanAppNameStr || 'app'}`;
+        // Package name follows the reseller's store name (locked after the first completed build)
+        const computedPackageName = await resolvePackageName(user._id, user.branding?.siteName || appName);
         const computedAppUrl = `https://${user.subdomain || cleanAppNameStr || 'app'}.9jasub.com`;
         
         const computedManifest = {
@@ -1829,7 +1843,7 @@ export const downloadAppArtifact = async (req, res) => {
         const kind = req.params.kind;
         const user = await User.findById(req.user.id);
         if (!user) return res.status(404).json({ message: "Account not found." });
-        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
+        if (!canBuildApps(user)) {
             return res.status(403).json({ message: "Premium Feature Required", upgradeRequired: true });
         }
         const ga = user.appSettings?.generatedAssets;

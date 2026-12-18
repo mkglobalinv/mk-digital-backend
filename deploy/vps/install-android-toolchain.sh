@@ -24,6 +24,13 @@ export ANDROID_HOME=$SDK
 yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
 $SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
+# Optional: real phone screenshots for the Play Store listing (Chromium via Playwright, installed beside the backend)
+BACKEND_DIR="${BACKEND_DIR:-/root/9jasub-release/mk-digital-backend}"
+if [ -d "$BACKEND_DIR" ]; then
+  ( cd "$BACKEND_DIR" && npm install playwright --no-save >/dev/null 2>&1 && npx playwright install --with-deps chromium >/dev/null 2>&1 ) \
+    && echo "Screenshot support installed." || echo "Screenshot support NOT installed (optional) - builds still work."
+fi
+
 echo
 echo "Toolchain installed. Add these lines to the backend .env, then restart the backend:"
 echo "  ENABLE_EXPERIMENTAL_NATIVE_GRADLE=true"

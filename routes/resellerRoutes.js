@@ -44,7 +44,7 @@ import {
     getPublicResellerShowcase
 } from "../controllers/resellerController.js";
 import { getEmailCampaigns, sendEmailCampaign } from "../controllers/resellerEmailCampaignController.js";
-import { restrictToPremium, restrictToBasicOrPremium } from "../middlewares/tierMiddleware.js";
+import { restrictToPremium, restrictToBasicOrPremium, restrictToAppBuilder } from "../middlewares/tierMiddleware.js";
 import { restrictToMainDomain } from "../middlewares/whiteLabel.js";
 
 const router = express.Router();
@@ -86,13 +86,13 @@ router.delete("/content/:id", restrictToPremium, deleteResellerContent);
 // Premium Feature: Advanced Branding
 router.post("/branding", restrictToPremium, updateBranding);
 router.post("/manual-services/toggle", restrictToBasicOrPremium, toggleManualService);
-router.post("/app-settings", restrictToPremium, saveAppSettings);
-router.get("/app-status", restrictToPremium, getAppStatus);
-router.post("/generate-assets", restrictToPremium, triggerAssetRegeneration);
-router.get("/build-status", restrictToPremium, getBuildStatus);
-router.get("/build-history", restrictToPremium, getBuildHistory);
-router.post("/app-build", restrictToPremium, triggerAssetRegeneration);
-router.get("/app-build/download/:kind", restrictToPremium, downloadAppArtifact);
+router.post("/app-settings", restrictToAppBuilder, saveAppSettings);
+router.get("/app-status", restrictToAppBuilder, getAppStatus);
+router.post("/generate-assets", restrictToAppBuilder, triggerAssetRegeneration);
+router.get("/build-status", restrictToAppBuilder, getBuildStatus);
+router.get("/build-history", restrictToAppBuilder, getBuildHistory);
+router.post("/app-build", restrictToAppBuilder, triggerAssetRegeneration);
+router.get("/app-build/download/:kind", restrictToAppBuilder, downloadAppArtifact);
 
 // Upgrade logic (Available to all resellers)
 router.get("/premium-pricing", getPremiumPricing);
@@ -102,8 +102,8 @@ router.post("/seen-welcome", restrictToBasicOrPremium, seenWelcomeBanner);
 router.post("/seen-business-guide", restrictToBasicOrPremium, seenBusinessGuide);
 
 // Managed Operations (Available to all resellers, but specific features gated inside)
-router.post("/app-request", restrictToPremium, submitAppRequest);
-router.get("/app-request", restrictToPremium, getAppRequest);
+router.post("/app-request", restrictToAppBuilder, submitAppRequest);
+router.get("/app-request", restrictToAppBuilder, getAppRequest);
 router.post("/domain-request", restrictToBasicOrPremium, submitDomainRequest);
 router.get("/domain-request", restrictToBasicOrPremium, getDomainRequest);
 

@@ -53,6 +53,7 @@ const appBuildJobSchema = new mongoose.Schema({
   },
   errorDetails: { type: String },
   completedAt: { type: Date },
+  queuedAt: { type: Date, default: Date.now }, // FIFO order; reset when a job is re-queued for retry
   attempts: { type: Number, default: 0 },
   maxAttempts: { type: Number, default: 3 },
   failedAt: { type: Date }
@@ -60,6 +61,7 @@ const appBuildJobSchema = new mongoose.Schema({
 
 // Performance Indexes for high-frequency queries
 appBuildJobSchema.index({ status: 1, createdAt: -1 });
+appBuildJobSchema.index({ status: 1, queuedAt: 1 });
 appBuildJobSchema.index({ resellerId: 1, status: 1 });
 appBuildJobSchema.index({ createdAt: 1 }); // For cleanup tasks
 
