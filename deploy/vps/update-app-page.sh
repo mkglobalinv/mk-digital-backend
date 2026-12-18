@@ -6,7 +6,7 @@ HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 F=mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx
 cp "$APP/$F" "/root/ResellerApp.jsx.bak-$(date +%s)"
 cp "$HERE/$F" "$APP/$F"
-for B in services/appAssetService.js controllers/resellerController.js; do cp "$APP/$B" "/root/$(basename $B).bak-$(date +%s)"; cp "$HERE/$B" "$APP/$B"; node --check "$APP/$B"; done
+for B in services/appAssetService.js services/appDocsService.js controllers/resellerController.js; do cp "$APP/$B" "/root/$(basename $B).bak-$(date +%s)"; cp "$HERE/$B" "$APP/$B"; node --check "$APP/$B"; done
 rm -rf "$APP/templates/android-base" && cp -r "$HERE/templates/android-base" "$APP/templates/android-base"
 R="$APP/routes/resellerRoutes.js"
 if ! grep -q createAppDownloadLink "$R"; then

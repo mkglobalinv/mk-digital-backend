@@ -825,7 +825,7 @@ const ResellerApp = ({ user, refreshUser }) => {
                                                     <Download size={18} /> Download Play Store Bundle (AAB)
                                                 </button>
                                                 <button className="secondary-share-btn" onClick={() => downloadArtifact('docs')}>
-                                                    <Download size={16} /> Download Play Store Documents
+                                                    <Download size={16} /> Open Play Store Guide (how to publish)
                                                 </button>
                                                 <button className="secondary-share-btn" onClick={() => downloadArtifact('package')}>
                                                     <Download size={16} /> Download Full Package (ZIP)

@@ -133,3 +133,67 @@ Press "Build" again in your dashboard. The version code goes up automatically (t
 This app displays your website (${site}) inside a native Android shell. Google can reject apps that only wrap a website with no extra value. The app includes native biometric login support; keep your site fast, mobile-friendly and with a working privacy policy and account-deletion option.
 `);
 };
+
+// ---------- One readable guide page (opens in any phone browser) ----------
+const escHtml = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const inline = (t) => escHtml(t)
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`(.+?)`/g, '<code>$1</code>')
+    .replace(/(https?:\/\/[^\s<)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+
+export const markdownToHtml = (md) => {
+    const lines = String(md).replace(/\r/g, '').split('\n');
+    let out = '', list = null, table = null, para = [];
+    const flushPara = () => { if (para.length) { out += `<p>${para.map(inline).join('<br>')}</p>`; para = []; } };
+    const flushList = () => { if (list) { out += `</${list}>`; list = null; } };
+    const flushTable = () => {
+        if (!table) return;
+        const rows = table.filter(r => !/^\|?\s*-{2,}/.test(r.replace(/\s/g, '')) );
+        out += '<div class="tw"><table>' + rows.map((r, i) => {
+            const cells = r.replace(/^\||\|$/g, '').split('|').map(c => inline(c.trim()));
+            const tag = i === 0 ? 'th' : 'td';
+            return '<tr>' + cells.map(c => `<${tag}>${c}</${tag}>`).join('') + '</tr>';
+        }).join('') + '</table></div>';
+        table = null;
+    };
+    for (const raw of lines) {
+        const line = raw.trimEnd();
+        if (/^\|/.test(line)) { flushPara(); flushList(); (table = table || []).push(line); continue; }
+        flushTable();
+        let m;
+        if (!line.trim()) { flushPara(); flushList(); continue; }
+        if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flushPara(); flushList(); out += `<h${m[1].length + 1}>${inline(m[2])}</h${m[1].length + 1}>`; continue; }
+        if ((m = line.match(/^\s*[-*]\s+\[( |x)\]\s+(.*)$/i))) { flushPara(); if (list !== 'ul') { flushList(); out += '<ul class="chk">'; list = 'ul'; } out += `<li><label><input type="checkbox"${m[1].toLowerCase() === 'x' ? ' checked' : ''}> <span>${inline(m[2])}</span></label></li>`; continue; }
+        if ((m = line.match(/^\s*[-*]\s+(.*)$/))) { flushPara(); if (list !== 'ul') { flushList(); out += '<ul>'; list = 'ul'; } out += `<li>${inline(m[1])}</li>`; continue; }
+        if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) { flushPara(); if (list !== 'ol') { flushList(); out += '<ol>'; list = 'ol'; } out += `<li>${inline(m[1])}</li>`; continue; }
+        flushList(); para.push(line);
+    }
+    flushPara(); flushList(); flushTable();
+    return out;
+};
+
+export const buildGuideHtml = (docsDir, appName = 'Your app', primary = '#10B981') => {
+    const files = fs.existsSync(docsDir) ? fs.readdirSync(docsDir).filter(f => f.endsWith('.md')).sort() : [];
+    const nav = [], body = [];
+    files.forEach((f, i) => {
+        const text = fs.readFileSync(path.join(docsDir, f), 'utf8');
+        const title = (text.match(/^#\s+(.*)$/m) || [null, f])[1];
+        nav.push(`<a href="#s${i}">${escHtml(title)}</a>`);
+        body.push(`<section id="s${i}">${markdownToHtml(text)}</section>`);
+    });
+    const color = /^#[0-9a-fA-F]{6}$/.test(primary) ? primary : '#10B981';
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escHtml(appName)} - Play Store guide</title>
+<style>
+body{margin:0;font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111827;background:#f3f4f6}
+header{background:${color};color:#fff;padding:22px 18px}header h1{margin:0;font-size:22px}header p{margin:6px 0 0;opacity:.9}
+nav{display:flex;flex-direction:column;gap:6px;padding:14px 18px;background:#fff;border-bottom:1px solid #e5e7eb}nav a{color:${color};text-decoration:none;font-weight:600}
+main{padding:12px}section{background:#fff;border-radius:14px;padding:6px 16px 16px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+h2{font-size:20px;margin:16px 0 8px}h3{font-size:17px;margin:16px 0 6px}h4{font-size:15px}
+code{background:#f3f4f6;border-radius:6px;padding:1px 6px;word-break:break-all}a{word-break:break-all}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th,td{border:1px solid #e5e7eb;padding:8px;text-align:left;vertical-align:top}th{background:#f9fafb}
+ul.chk{list-style:none;padding-left:0}ul.chk li{margin:8px 0}ul.chk input{width:20px;height:20px;vertical-align:middle;margin-right:8px}
+</style></head><body>
+<header><h1>${escHtml(appName)} - Play Store guide</h1><p>Everything you need to publish your app on Google Play. Tap a topic below.</p></header>
+<nav>${nav.join('')}</nav><main>${body.join('')}</main></body></html>`;
+};

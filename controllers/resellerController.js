@@ -1864,21 +1864,15 @@ const sendAppArtifact = async (userId, kind, res, onReady) => {
             downloadName = findIn(f => f.includes('-playstore-package-v') && f.endsWith('.zip')) || `${brand}-playstore-package-v${versionCode}.zip`;
             file = path.join(dir, downloadName);
         } else if (kind === 'docs') {
-            downloadName = `${brand}-documents-v${versionCode}.zip`;
-            file = path.join(dir, downloadName);
-            if (!fs.existsSync(file)) {
-                const archiverModule = await import('archiver');
-                const ZipArchive = archiverModule.ZipArchive || archiverModule.default?.ZipArchive;
-                const docsDir = path.join(dir, 'documents');
-                if (!fs.existsSync(docsDir)) return res.status(404).json({ message: "Documents not found for this build." });
-                await new Promise((resolve, reject) => {
-                    const out = fs.createWriteStream(file);
-                    const zip = new ZipArchive({ zlib: { level: 9 } });
-                    out.on('close', resolve); zip.on('error', reject); zip.pipe(out);
-                    zip.directory(docsDir, false);
-                    zip.finalize();
-                });
-            }
+            // Readable guide page (opens in the phone browser) built from the generated documents
+            const docsDir = path.join(dir, 'documents');
+            if (!fs.existsSync(docsDir)) return res.status(404).json({ message: "Documents not found for this build." });
+            if (onReady) return onReady(null, 'guide.html');
+            const { buildGuideHtml } = await import('../services/appDocsService.js');
+            const html = buildGuideHtml(docsDir, user.appSettings?.appName || user.branding?.siteName || 'Your app', user.branding?.primaryColor);
+            res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:");
+            res.setHeader('Cache-Control', 'no-store');
+            return res.type('html').send(html);
         } else {
             return res.status(400).json({ message: "Unknown file type. Use apk, aab, docs or package." });
         }
