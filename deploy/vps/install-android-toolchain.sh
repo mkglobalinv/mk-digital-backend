@@ -31,11 +31,14 @@ if [ -d "$BACKEND_DIR" ]; then
     && echo "Screenshot support installed." || echo "Screenshot support NOT installed (optional) - builds still work."
 fi
 
-echo
-echo "Toolchain installed. Add these lines to the backend .env, then restart the backend:"
-echo "  ENABLE_EXPERIMENTAL_NATIVE_GRADLE=true"
-echo "  ANDROID_HOME=$SDK"
-echo "  ANDROID_BUILD_TOOLS=36.0.0"
-echo "  GRADLE_BIN=/usr/local/bin/gradle"
-echo "  APP_KEY_SECRET=$(openssl rand -hex 32)   # keep this value safe and backed up"
+ENVF="$BACKEND_DIR/.env"
+add() { grep -q "^$1=" "$ENVF" 2>/dev/null || echo "$1=$2" >> "$ENVF"; }
+add ENABLE_EXPERIMENTAL_NATIVE_GRADLE true
+add ANDROID_HOME "$SDK"
+add ANDROID_BUILD_TOOLS 36.0.0
+add GRADLE_BIN /usr/local/bin/gradle
+add APP_KEY_SECRET "$(openssl rand -hex 32)"
+echo "Settings added to $ENVF (existing values were kept). IMPORTANT: back up APP_KEY_SECRET from that file."
+pm2 restart all --update-env >/dev/null 2>&1 || true
 java -version 2>&1 | head -1; gradle -v | grep Gradle
+echo "ALL DONE - Premium app builder is ready."

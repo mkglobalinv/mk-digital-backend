@@ -24,4 +24,4 @@ for f in services/appAssetService.js services/appSigningService.js services/appD
 echo "Rebuilding frontend..."
 ( cd mk-vtu-frontend && npm run build >/dev/null )
 pm2 restart all --update-env
-echo "Done. Next: run install-android-toolchain.sh once, then add the printed lines to .env and restart."
+bash "$HERE/install-android-toolchain.sh"
