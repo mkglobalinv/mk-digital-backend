@@ -70,6 +70,10 @@ const ResellerApp = ({ user, refreshUser }) => {
             if (data.estimatedDeliveryTime) {
                 setEstimatedTime(data.estimatedDeliveryTime);
             }
+            // Build finished: reload the full record so AAB / docs / ZIP buttons appear
+            if (['APK Ready', 'Ready', 'Ready for Delivery'].includes(data.status)) {
+                setTimeout(fetchRequestStatus, 500);
+            }
         });
 
         return () => {
@@ -801,6 +805,10 @@ const ResellerApp = ({ user, refreshUser }) => {
                                         {!requestData.apkUrl ? (
                                             <button className="primary-dl-btn" disabled style={{ opacity: 0.6, cursor: 'not-allowed' }}>
                                                 <AlertTriangle size={18} /> APK not uploaded yet
+                                            </button>
+                                        ) : requestData.apkUrl.startsWith('/api/') ? (
+                                            <button className="primary-dl-btn" onClick={() => downloadArtifact('apk')}>
+                                                <Download size={18} /> Download Mobile App (APK)
                                             </button>
                                         ) : (
                                             <a 
