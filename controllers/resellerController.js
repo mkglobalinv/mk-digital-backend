@@ -468,6 +468,10 @@ export const updateBranding = async (req, res) => {
             // Ensure branding exists
             if (!user.branding) user.branding = {};
             
+            if (branding.storefront !== undefined) {
+                const { sanitizeStorefront } = await import('../services/storefrontService.js');
+                branding.storefront = sanitizeStorefront(branding.storefront);
+            }
             // Merge changes
             Object.assign(user.branding, branding);
             

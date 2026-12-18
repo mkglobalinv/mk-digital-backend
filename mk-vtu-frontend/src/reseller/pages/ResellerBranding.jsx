@@ -3,6 +3,7 @@ import { Globe, Palette, Save, Layout, Smartphone, Loader2 } from 'lucide-react'
 import API from '../../api';
 import { useToast } from '../components/ResellerToast';
 import './Reseller.css';
+import StorefrontEditor from '../../pages/storefront/StorefrontEditor';
 
 const ResellerBranding = ({ user, refreshUser, refreshBranding }) => {
     const [settings, setSettings] = useState({
@@ -428,6 +429,8 @@ const ResellerBranding = ({ user, refreshUser, refreshBranding }) => {
                     </div>
                 </fieldset>
             </form>
+
+            <StorefrontEditor user={user} />
         </div>
     );
 };

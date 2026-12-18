@@ -88,7 +88,9 @@ const userSchema = new mongoose.Schema({
       facebook: String,
       instagram: String,
       twitter: String
-    }
+    },
+    // Landing-page designer settings (layout, headline, services, FAQs...) - validated by services/storefrontService.js
+    storefront: { type: mongoose.Schema.Types.Mixed }
   },
   // Phase 11: Website Owner Independence Engine
   admin_subdomain: { type: String, unique: true, sparse: true },

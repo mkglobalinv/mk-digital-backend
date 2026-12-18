@@ -18,12 +18,21 @@ const StorefrontPreview = () => {
     const brand = (searchParams.get('brand') || 'ABC Data').slice(0, 40) || 'ABC Data';
     const color = searchParams.get('color') || '';
 
+    // Optional: the landing-page designer passes its draft settings (base64 JSON) so resellers can preview before saving
+    let storefront;
+    try {
+        const sf = searchParams.get('sf');
+        if (sf && sf.length < 20000) storefront = JSON.parse(decodeURIComponent(escape(atob(sf.replace(/-/g, '+').replace(/_/g, '/')))));
+    } catch (e) { storefront = undefined; }
+    const logo = searchParams.get('logo') || '';
+
     const previewSiteInfo = {
         branding: {
             siteName: brand,
             primaryColor: HEX_COLOR.test(color) ? color : '#10b981',
-            logo: null,
-            contactEmail: null
+            logo: /^https?:\/\//i.test(logo) ? logo : null,
+            contactEmail: null,
+            storefront
         }
     };
 

@@ -170,7 +170,8 @@ export const whiteLabelMiddleware = async (req, res, next) => {
                     contactEmail: reseller.branding?.contactEmail,
                     whatsappNumber: reseller.branding?.whatsappNumber,
                     telegramLink: reseller.branding?.telegramLink,
-                    footerText: reseller.branding?.footerText
+                    footerText: reseller.branding?.footerText,
+                    storefront: reseller.branding?.storefront
                 },
                 maintenanceMode: reseller.maintenanceMode,
                 serviceControl: reseller.serviceControl,

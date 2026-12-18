@@ -8,6 +8,32 @@ cp "$APP/$F" "/root/ResellerApp.jsx.bak-$(date +%s)"
 cp "$HERE/$F" "$APP/$F"
 for B in services/appAssetService.js services/appDocsService.js controllers/resellerController.js; do cp "$APP/$B" "/root/$(basename $B).bak-$(date +%s)"; cp "$HERE/$B" "$APP/$B"; node --check "$APP/$B"; done
 rm -rf "$APP/templates/android-base" && cp -r "$HERE/templates/android-base" "$APP/templates/android-base"
+# ---- Landing page designer (each reseller's front page can look different) ----
+backup() { [ -f "$1" ] && cp "$1" "/root/$(basename "$1").bak-$(date +%s)" || true; }
+mkdir -p "$APP/mk-vtu-frontend/src/pages/storefront"
+cp "$HERE"/mk-vtu-frontend/src/pages/storefront/* "$APP/mk-vtu-frontend/src/pages/storefront/"
+cp "$HERE/services/storefrontService.js" "$APP/services/storefrontService.js"
+for B in mk-vtu-frontend/src/pages/ResellerMarketingHome.jsx mk-vtu-frontend/src/pages/StorefrontPreview.jsx models/User.js; do
+  backup "$APP/$B"; cp "$HERE/$B" "$APP/$B"
+done
+node --check "$APP/models/User.js"
+WL="$APP/middlewares/whiteLabel.js"
+if grep -q "storefront: reseller.branding" "$WL"; then :; elif grep -q "footerText: reseller.branding?.footerText" "$WL"; then
+  backup "$WL"
+  sed -i 's|footerText: reseller.branding?.footerText$|footerText: reseller.branding?.footerText,\n                    storefront: reseller.branding?.storefront|' "$WL"
+  node --check "$WL"
+else echo "WARNING: could not update middlewares/whiteLabel.js - custom landing pages will not show on live sites. Send this line to support."; fi
+RB="$APP/mk-vtu-frontend/src/reseller/pages/ResellerBranding.jsx"
+if ! grep -q StorefrontEditor "$RB"; then
+  backup "$RB"
+  RB="$RB" node -e '
+    const fs=require("fs");const p=process.env.RB;let s=fs.readFileSync(p,"utf8");
+    const imp="import \x27./Reseller.css\x27;";
+    if(!s.includes(imp)||!/<\/form>\s*<\/div>\s*\);\s*\};/.test(s)){console.log("WARNING: could not add the Landing Page Designer to ResellerBranding.jsx");process.exit(0);}
+    s=s.replace(imp,imp+"\nimport StorefrontEditor from \x27../../pages/storefront/StorefrontEditor\x27;");
+    s=s.replace(/<\/form>(\s*)<\/div>(\s*)\);(\s*)\};/,"</form>\n\n            <StorefrontEditor user={user} />\n        </div>$2);$3};");
+    fs.writeFileSync(p,s);console.log("Landing Page Designer added.");'
+fi
 R="$APP/routes/resellerRoutes.js"
 if ! grep -q createAppDownloadLink "$R"; then
   cp "$R" "/root/resellerRoutes.js.bak-$(date +%s)"
