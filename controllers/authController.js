@@ -385,6 +385,11 @@ export const login = async (req, res) => {
         return res.status(400).json({ message: "User not found" });
     }
 
+    // New website-admin accounts must confirm their email (OTP) before first login.
+    if (user.signupOtpPending) {
+        return res.status(403).json({ message: "Please verify your email with the code we sent you before signing in.", needsEmailVerification: true, email: user.email });
+    }
+
     // Enforce dual-account role validation
     const isBusinessAccount = (u) => {
         return u && (

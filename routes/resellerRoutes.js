@@ -40,6 +40,8 @@ import {
     upgradeToPremium,
     payActivation,
     registerResellerWithPayment,
+    verifySignupOtp,
+    resendSignupOtp,
     getPremiumNotificationHistory,
     sendPremiumNotification,
     seenWelcomeBanner,
@@ -55,6 +57,8 @@ const router = express.Router();
 
 // Public routes (No auth required)
 router.post("/register-with-payment", restrictToMainDomain, registerResellerWithPayment);
+router.post("/verify-signup-otp", restrictToMainDomain, verifySignupOtp);
+router.post("/resend-signup-otp", restrictToMainDomain, resendSignupOtp);
 router.get("/public/showcase", restrictToMainDomain, getPublicResellerShowcase);
 
 router.get("/app-build/file", downloadAppArtifactByToken);

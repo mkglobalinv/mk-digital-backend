@@ -9,6 +9,7 @@ import SystemSetting from "../models/SystemSetting.js";
 import Withdrawal from "../models/Withdrawal.js";
 import Notification from "../models/Notification.js";
 import bcrypt from "bcrypt";
+import crypto from "crypto";
 import AppBuildJob from "../models/AppBuildJob.js";
 import AppRequest from "../models/AppRequest.js";
 import CustomDomainRequest from "../models/CustomDomainRequest.js";
@@ -171,6 +172,80 @@ export const registerResellerUser = async (req, res) => {
     }
 };
 
+// ---- Email verification (OTP) for new website-admin accounts + HTTPS for the new subdomain ----
+const SIGNUP_OTP_MINUTES = 10;
+const SIGNUP_OTP_MAX_ATTEMPTS = 5;
+
+const sendSignupOtp = async (user) => {
+    const OTP = (await import("../models/OTP.js")).default;
+    const { dispatchOTP } = await import("./authController.js");
+    const otp = String(crypto.randomInt(100000, 1000000));
+    await OTP.deleteMany({ userId: user._id });
+    await OTP.create({ userId: user._id, hashedOtp: await bcrypt.hash(otp, 10), expiresAt: new Date(Date.now() + SIGNUP_OTP_MINUTES * 60 * 1000) });
+    try { return !!(await dispatchOTP(user.email, otp, null)); } catch (e) { console.error("[SignupOTP] send failed:", e.message); return false; }
+};
+
+// Gives the new store address a real HTTPS certificate so the site (and the app) open without a warning.
+const prepareSubdomainHttps = async (sub) => {
+    if (!sub) return false;
+    try {
+        const { ensureTenantHttps } = await import("../services/appAssetService.js");
+        await Promise.race([
+            ensureTenantHttps(`${sub}.9jasub.com`, (m) => console.log("[Signup]", m)),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 55000)),
+        ]);
+        return true;
+    } catch (e) {
+        console.error("[Signup] HTTPS setup not finished for", sub, e.message);
+        return false;
+    }
+};
+
+export const verifySignupOtp = async (req, res) => {
+    try {
+        const email = String(req.body.email || "").toLowerCase().trim();
+        const code = String(req.body.otp || "").trim();
+        if (!email || !/^\d{6}$/.test(code)) return res.status(400).json({ message: "Enter the 6-digit code from your email." });
+        const user = await User.findOne({ email, tenantOwnerId: null, signupOtpPending: true });
+        if (!user) return res.status(400).json({ message: "This account is not waiting for verification." });
+        const OTP = (await import("../models/OTP.js")).default;
+        const rec = await OTP.findOne({ userId: user._id });
+        if (!rec || rec.expiresAt < new Date()) return res.status(400).json({ message: "The code expired. Tap Resend code." });
+        if (rec.attempts >= SIGNUP_OTP_MAX_ATTEMPTS) { await OTP.deleteMany({ userId: user._id }); return res.status(429).json({ message: "Too many wrong tries. Tap Resend code for a new one." }); }
+        if (!(await bcrypt.compare(code, rec.hashedOtp))) {
+            await OTP.updateOne({ _id: rec._id }, { $inc: { attempts: 1 }, $set: { lastAttempt: new Date() } });
+            return res.status(400).json({ message: "That code is not correct." });
+        }
+        await OTP.deleteMany({ userId: user._id });
+        user.isEmailVerified = true;
+        user.signupOtpPending = false;
+        await user.save();
+        const httpsReady = await prepareSubdomainHttps(user.admin_subdomain || user.subdomain);
+        res.json({ success: true, userId: user._id, admin_subdomain: user.admin_subdomain || user.subdomain, httpsReady });
+    } catch (err) {
+        console.error("[VerifySignupOtp]", err);
+        res.status(500).json({ message: "Could not verify the code. Try again." });
+    }
+};
+
+export const resendSignupOtp = async (req, res) => {
+    try {
+        const email = String(req.body.email || "").toLowerCase().trim();
+        const user = email ? await User.findOne({ email, tenantOwnerId: null, signupOtpPending: true }) : null;
+        // Same answer either way so this cannot be used to discover accounts.
+        if (user) {
+            const OTP = (await import("../models/OTP.js")).default;
+            const last = await OTP.findOne({ userId: user._id }).sort({ createdAt: -1 });
+            if (last && Date.now() - new Date(last.createdAt).getTime() < 45000) return res.status(429).json({ message: "Please wait a moment before asking for another code." });
+            await sendSignupOtp(user);
+        }
+        res.json({ success: true, message: "If this email is waiting for verification, a new code was sent." });
+    } catch (err) {
+        console.error("[ResendSignupOtp]", err);
+        res.status(500).json({ message: "Could not resend the code." });
+    }
+};
+
 export const registerResellerWithPayment = async (req, res) => {
     const reqStart = performance.now();
     console.log("=== ENTER registerResellerWithPayment ===");
@@ -252,6 +327,7 @@ export const registerResellerWithPayment = async (req, res) => {
                 whatsappNumber: phone
             };
             existing.enabledFuturePlatforms = enabledFuturePlatforms || [];
+            existing.signupOtpPending = !existing.isEmailVerified;
             
             targetUser = existing;
         } else {
@@ -266,7 +342,8 @@ export const registerResellerWithPayment = async (req, res) => {
                 isResellerActivated: false,
                 resellerTier: "basic",
                 trialEndDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
-                isEmailVerified: true,
+                isEmailVerified: false,
+                signupOtpPending: true,
                 isSignupComplete: true,
                 subdomain: uniqueSubdomain,
                 admin_subdomain: uniqueSubdomain,
@@ -320,10 +397,22 @@ export const registerResellerWithPayment = async (req, res) => {
         const reqTime = performance.now() - reqStart;
         console.log(`[Perf] registerResellerWithPayment: Hash=${hashTime.toFixed(2)}ms, DBSave=${dbTime.toFixed(2)}ms, Total=${reqTime.toFixed(2)}ms`);
 
+        if (targetUser.signupOtpPending) {
+            const sent = await sendSignupOtp(targetUser);
+            return res.status(201).json({
+                message: sent ? "We sent a 6-digit code to your email." : "Account created, but the email could not be sent. Tap Resend code.",
+                needsVerification: true,
+                emailSent: sent,
+                email: targetUser.email
+            });
+        }
+
+        const hostReady = await prepareSubdomainHttps(targetUser.admin_subdomain);
         res.status(201).json({ 
             message: "Reseller account created successfully", 
             userId: targetUser._id,
-            admin_subdomain: targetUser.admin_subdomain
+            admin_subdomain: targetUser.admin_subdomain,
+            httpsReady: hostReady
         });
         console.log("=== EXIT registerResellerWithPayment ===");
     } catch (err) {

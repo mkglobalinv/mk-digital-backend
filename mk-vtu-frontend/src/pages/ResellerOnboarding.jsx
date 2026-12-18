@@ -524,16 +524,17 @@ const ResellerOnboarding = ({ user, refreshUser, siteInfo }) => {
             
             <div style={{ width: '100%', maxWidth: '400px', display: 'flex', flexDirection: 'column', gap: '12px', margin: '0 auto' }}>
                 <a
-                    href="https://bdpcitxadaygterabrqb.supabase.co/storage/v1/object/public/Reseller-app/WebsiteAdminPortal.apk?download="
-                    download
+                    href="https://9jasub.com/business/login"
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="auth-btn"
                     style={{ textDecoration: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', fontSize: '15px', fontWeight: '700', background: '#3b82f6', color: '#fff' }}
                 >
-                    <span>📱</span> Download Your Website Admin Application
+                    <span>📱</span> Open Your Website Admin App
                 </a>
 
                 <p style={{ fontSize: '13px', color: '#64748b', margin: '4px 0 16px', lineHeight: '1.5' }}>
-                    Manage your website from your Admin Portal. Download the app and sign in to manage your website.
+                    Manage your website from your Admin Portal. To install it like an app, open it in Chrome, tap the ⋮ menu, then Add to Home screen.
                 </p>
 
                 {/* Live website link */}

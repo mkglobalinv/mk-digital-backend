@@ -47,6 +47,10 @@ const BusinessSignup = ({ setToken, siteInfo }) => {
   const [error, setError] = useState('');
   const [availablePlatforms, setAvailablePlatforms] = useState([]);
   const [successInfo, setSuccessInfo] = useState(null);
+  const [otpStep, setOtpStep] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpMsg, setOtpMsg] = useState('');
+  const [resendIn, setResendIn] = useState(0);
   const navigate = useNavigate();
 
   React.useEffect(() => {
@@ -72,6 +76,56 @@ const BusinessSignup = ({ setToken, siteInfo }) => {
 
   const update = (field) => (e) =>
     setFormData(prev => ({ ...prev, [field]: e.target.value }));
+
+  React.useEffect(() => {
+    if (resendIn <= 0) return undefined;
+    const t = setTimeout(() => setResendIn(resendIn - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendIn]);
+
+  // After the account is created (and the email verified) sign in and show the success screen.
+  const finishSignin = async (sub) => {
+    const loginRes = await API.post('/api/login', {
+      email: formData.email,
+      password: formData.password,
+      session_type: 'business'
+    });
+    if (loginRes.data.token) {
+      localStorage.setItem('token', loginRes.data.token);
+      // setToken() is intentionally not called here: it would unmount this page
+      // before the success screen is seen.
+      setSuccessInfo({ adminSubdomain: sub, adminUrl: `https://${sub}.9jasub.com/business/login` });
+      window.dispatchEvent(new CustomEvent('toast:show', { detail: { message: 'Website Created Successfully!', type: 'success' } }));
+    } else {
+      navigate('/business/login');
+    }
+  };
+
+  const handleVerifyOtp = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!/^\d{6}$/.test(otpCode)) { setError('Enter the 6-digit code from your email.'); return; }
+    setLoading(true);
+    try {
+      const r = await API.post('/api/reseller/verify-signup-otp', { email: formData.email.toLowerCase(), otp: otpCode });
+      await finishSignin(r.data.admin_subdomain);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Verification failed. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    setError('');
+    try {
+      await API.post('/api/reseller/resend-signup-otp', { email: formData.email.toLowerCase() });
+      setOtpMsg('A new code was sent. Check your inbox and spam folder.');
+      setResendIn(45);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Could not resend the code.');
+    }
+  };
 
   const handleSignup = async (e) => {
     e.preventDefault();
@@ -113,31 +167,14 @@ const BusinessSignup = ({ setToken, siteInfo }) => {
 
       const regRes = await API.post('/api/reseller/register-with-payment', payload);
 
-      if (regRes.data.userId) {
-        // Automatically login the user after successful payment and registration
-        const loginRes = await API.post('/api/login', {
-            email: formData.email,
-            password: formData.password,
-            session_type: 'business'
-        });
-        
-        if (loginRes.data.token) {
-            localStorage.setItem("token", loginRes.data.token);
-            // We intentionally DO NOT call setToken() here.
-            // Calling setToken() updates App.jsx state, which immediately
-            // unmounts this component and redirects to the dashboard,
-            // preventing the user from seeing the success banner.
-            
-            // Show the Activation Success Screen
-            const sub = regRes.data.subdomain || regRes.data.admin_subdomain;
-            setSuccessInfo({
-                adminSubdomain: sub,
-                adminUrl: `https://${sub}.9jasub.com/business/login`
-            });
-            window.dispatchEvent(new CustomEvent('toast:show', { detail: { message: "Website Created Successfully!", type: "success" } }));
-        } else {
-            navigate('/business/login');
-        }
+      if (regRes.data.needsVerification) {
+        setOtpStep(true);
+        setOtpMsg(regRes.data.emailSent === false
+          ? 'We could not send the email yet. Tap "Resend code".'
+          : `We sent a 6-digit code to ${formData.email.toLowerCase()}.`);
+        setResendIn(45);
+      } else if (regRes.data.userId) {
+        await finishSignin(regRes.data.subdomain || regRes.data.admin_subdomain);
       }
     } catch (err) {
       // The backend intentionally returns HTTP 403 with { redirect: true, targetUrl }
@@ -208,7 +245,39 @@ const BusinessSignup = ({ setToken, siteInfo }) => {
 
       {/* ── Right Form Panel ── */}
       <div className="bc-form-panel" style={{ overflowY: 'auto' }}>
-        {successInfo ? (
+        {!successInfo && otpStep ? (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '100%', textAlign: 'center', padding: '0 20px' }}>
+            <div style={{ width: 72, height: 72, borderRadius: '50%', background: 'rgba(59,130,246,0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
+              <ShieldCheck size={34} color="#3b82f6" />
+            </div>
+            <h1 className="bc-form-title" style={{ fontSize: '24px', marginBottom: 8 }}>Verify your email</h1>
+            <p className="bc-form-subtitle" style={{ maxWidth: 360, margin: '0 auto 24px', opacity: 0.85 }}>{otpMsg}</p>
+            <form onSubmit={handleVerifyOtp} style={{ width: '100%', maxWidth: 340 }}>
+              <input
+                                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                placeholder="------"
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                style={{ textAlign: 'center', fontSize: 28, letterSpacing: 10, fontWeight: 700, width: '100%', padding: '14px 10px', borderRadius: 12, border: '1px solid rgba(148,163,184,0.35)', background: 'rgba(255,255,255,0.06)', color: 'inherit', outline: 'none', boxSizing: 'border-box' }}
+                autoFocus
+              />
+              {error && <div style={{ color: '#f87171', fontSize: 13, marginTop: 12 }}>{error}</div>}
+              <button type="submit" className="bc-btn-primary" disabled={loading || otpCode.length !== 6} style={{ width: '100%', marginTop: 16 }}>
+                {loading ? 'Verifying and preparing your website... this can take up to a minute' : 'Verify and create my website'}
+              </button>
+            </form>
+            <button type="button" onClick={handleResendOtp} disabled={resendIn > 0 || loading}
+              style={{ marginTop: 16, background: 'none', border: 'none', color: resendIn > 0 ? '#64748b' : '#3b82f6', fontWeight: 600, cursor: resendIn > 0 ? 'default' : 'pointer' }}>
+              {resendIn > 0 ? `Resend code in ${resendIn}s` : 'Resend code'}
+            </button>
+            <button type="button" onClick={() => { setOtpStep(false); setOtpCode(''); setError(''); }}
+              style={{ marginTop: 8, background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: 13 }}>
+              Wrong email? Go back
+            </button>
+          </div>
+        ) : successInfo ? (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', textAlign: 'center', padding: '0 20px' }}>
                 {/* Success icon */}
                 <div style={{
@@ -228,16 +297,18 @@ const BusinessSignup = ({ setToken, siteInfo }) => {
                 {/* Primary action: APK download */}
                 <div style={{ width: '100%', maxWidth: '400px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                     <a
-                        href="https://bdpcitxadaygterabrqb.supabase.co/storage/v1/object/public/Reseller-app/WebsiteAdminPortal.apk?download="
-                        download
+                        href={successInfo.adminUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         className="bc-btn-primary"
                         style={{ textDecoration: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', fontSize: '15px', fontWeight: '700' }}
                     >
-                        <span>📱</span> Download Your Website Admin Application
+                        <span>📱</span> Open Your Website Admin App
                     </a>
 
                     <p style={{ fontSize: '13px', color: 'var(--bc-text-dim)', margin: '4px 0 16px', lineHeight: '1.5' }}>
-                        Manage your website from your Admin Portal. Download the app and sign in to manage your website.
+                        To install it like an app: open it in Chrome, tap the ⋮ menu, then <strong>Add to Home screen</strong>.
+                        Sign in with the email and password you just created.
                     </p>
 
                     {/* Live website link */}
@@ -284,7 +355,7 @@ const BusinessSignup = ({ setToken, siteInfo }) => {
                             transition: 'background-color 0.2s, color 0.2s'
                         }}
                     >
-                        Or access your Merchant Dashboard →
+                        Or open your Website Admin Dashboard →
                     </a>
                 </div>
             </div>

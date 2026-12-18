@@ -34,7 +34,25 @@ if ! grep -q StorefrontEditor "$RB"; then
     s=s.replace(/<\/form>(\s*)<\/div>(\s*)\);(\s*)\};/,"</form>\n\n            <StorefrontEditor user={user} />\n        </div>$2);$3};");
     fs.writeFileSync(p,s);console.log("Landing Page Designer added.");'
 fi
+# --- Email OTP for new website-admin accounts, login guard, fixed signup page ---
+for f in mk-vtu-frontend/src/reseller/pages/BusinessSignup.jsx mk-vtu-frontend/src/pages/ResellerOnboarding.jsx; do
+  backup "$APP/$f"; cp "$HERE/$f" "$APP/$f"
+done
+A="$APP/controllers/authController.js"
+if ! grep -q signupOtpPending "$A"; then
+  backup "$A"
+  node -e 'const fs=require("fs");const p=process.argv[1];let s=fs.readFileSync(p,"utf8");
+  const k="    // Enforce dual-account role validation";
+  if(!s.includes(k)){console.log("WARNING: authController anchor not found");process.exit(0)}
+  s=s.replace(k,"    if (user.signupOtpPending) {\n        return res.status(403).json({ message: \"Please verify your email with the code we sent you before signing in.\", needsEmailVerification: true, email: user.email });\n    }\n\n"+k);
+  fs.writeFileSync(p,s);console.log("Login guard added.")' "$A"
+fi
 R="$APP/routes/resellerRoutes.js"
+if ! grep -q verifySignupOtp "$R"; then
+  backup "$R"
+  sed -i 's|^\(\s*\)registerResellerWithPayment,|\1registerResellerWithPayment,\n\1verifySignupOtp,\n\1resendSignupOtp,|' "$R"
+  sed -i '/router.post("\/register-with-payment"/a router.post("/verify-signup-otp", restrictToMainDomain, verifySignupOtp);\nrouter.post("/resend-signup-otp", restrictToMainDomain, resendSignupOtp);' "$R"
+fi
 if ! grep -q createAppDownloadLink "$R"; then
   cp "$R" "/root/resellerRoutes.js.bak-$(date +%s)"
   sed -i 's|^\(\s*\)downloadAppArtifact,|\1downloadAppArtifact,\n\1createAppDownloadLink,\n\1downloadAppArtifactByToken,|' "$R"

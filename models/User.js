@@ -24,6 +24,7 @@ const userSchema = new mongoose.Schema({
   dailySpent: { type: Number, default: 0 },
   lastSpentReset: { type: Date, default: Date.now },
   forcePasswordChange: { type: Boolean, default: false },
+  signupOtpPending: { type: Boolean, default: false },
   isEmailVerified: { type: Boolean, default: false },
   transactionPin: { type: String, default: "" }, // Hashed
   failedPinAttempts: { type: Number, default: 0 },
