@@ -17,6 +17,7 @@ import {
     triggerAssetRegeneration,
     getBuildStatus,
     getBuildHistory,
+    downloadAppArtifact,
     submitAppRequest,
     getAppRequest,
     submitDomainRequest,
@@ -90,6 +91,8 @@ router.get("/app-status", restrictToPremium, getAppStatus);
 router.post("/generate-assets", restrictToPremium, triggerAssetRegeneration);
 router.get("/build-status", restrictToPremium, getBuildStatus);
 router.get("/build-history", restrictToPremium, getBuildHistory);
+router.post("/app-build", restrictToPremium, triggerAssetRegeneration);
+router.get("/app-build/download/:kind", restrictToPremium, downloadAppArtifact);
 
 // Upgrade logic (Available to all resellers)
 router.get("/premium-pricing", getPremiumPricing);
@@ -99,8 +102,8 @@ router.post("/seen-welcome", restrictToBasicOrPremium, seenWelcomeBanner);
 router.post("/seen-business-guide", restrictToBasicOrPremium, seenBusinessGuide);
 
 // Managed Operations (Available to all resellers, but specific features gated inside)
-router.post("/app-request", restrictToBasicOrPremium, submitAppRequest);
-router.get("/app-request", restrictToBasicOrPremium, getAppRequest);
+router.post("/app-request", restrictToPremium, submitAppRequest);
+router.get("/app-request", restrictToPremium, getAppRequest);
 router.post("/domain-request", restrictToBasicOrPremium, submitDomainRequest);
 router.get("/domain-request", restrictToBasicOrPremium, getDomainRequest);
 

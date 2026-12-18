@@ -51,3 +51,9 @@ LATEST_OTP.txt
 ag-stop-probe.json
 *.jks
 *.keystore
+
+# App signing keys and build output (never commit)
+*.jks
+*.keystore
+app-keys/
+app-builds/

@@ -29,7 +29,13 @@ const appBuildJobSchema = new mongoose.Schema({
     splashUrl: String,
     featureGraphicUrl: String,
     screenshots: [String],
-    manifestUrl: String
+    manifestUrl: String,
+    aabUrl: String,
+    docsUrl: String,
+    packageZipUrl: String,
+    aabFileSize: String,
+    versionCode: Number,
+    versionName: String
   },
   manifestPath: { type: String }, // Relative path to manifest.json
   buildType: { type: String, default: 'PWA' },

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# One-time: installs Java 17, Gradle and the Android SDK so the server can build reseller APK + AAB files.
+# Usage (as root): bash install-android-toolchain.sh
+set -euo pipefail
+SDK=/opt/android-sdk
+GRADLE_VER=8.5
+CMDLINE_ZIP=commandlinetools-linux-11076708_latest.zip
+
+apt-get update -y
+apt-get install -y openjdk-17-jdk-headless unzip curl
+
+if [ ! -d /opt/gradle-$GRADLE_VER ]; then
+  curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-$GRADLE_VER-bin.zip
+  unzip -q /tmp/gradle.zip -d /opt && rm /tmp/gradle.zip
+fi
+ln -sf /opt/gradle-$GRADLE_VER/bin/gradle /usr/local/bin/gradle
+
+if [ ! -x $SDK/cmdline-tools/latest/bin/sdkmanager ]; then
+  mkdir -p $SDK/cmdline-tools
+  curl -fsSL -o /tmp/cmdtools.zip https://dl.google.com/android/repository/$CMDLINE_ZIP
+  unzip -q /tmp/cmdtools.zip -d $SDK/cmdline-tools && mv $SDK/cmdline-tools/cmdline-tools $SDK/cmdline-tools/latest && rm /tmp/cmdtools.zip
+fi
+export ANDROID_HOME=$SDK
+yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
+$SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+echo
+echo "Toolchain installed. Add these lines to the backend .env, then restart the backend:"
+echo "  ENABLE_EXPERIMENTAL_NATIVE_GRADLE=true"
+echo "  ANDROID_HOME=$SDK"
+echo "  ANDROID_BUILD_TOOLS=34.0.0"
+echo "  GRADLE_BIN=/usr/local/bin/gradle"
+echo "  APP_KEY_SECRET=$(openssl rand -hex 32)   # keep this value safe and backed up"
+java -version 2>&1 | head -1; gradle -v | grep Gradle

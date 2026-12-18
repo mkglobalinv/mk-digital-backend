@@ -8,6 +8,11 @@ import socketService from './socketService.js';
 import os from 'os';
 import AppRequest from '../models/AppRequest.js';
 import { uploadBufferToSupabase } from './supabaseStorage.js';
+import { ensureSigningKey } from './appSigningService.js';
+import { generateStoreDocs } from './appDocsService.js';
+import { execFile } from 'child_process';
+
+export const APP_BUILDS_DIR = process.env.APP_BUILDS_DIR || path.join(process.cwd(), 'app-builds');
 
 const ASSETS_DIR = path.join(process.cwd(), 'reseller-assets');
 
@@ -44,6 +49,7 @@ export const generateAppAssets = async (user, jobId = null) => {
     };
 
     const startTime = Date.now();
+    let aabInfo = null;
     try {
         await updateJob("Preparing Branding Assets", 10, "Starting App Branding Engine...");
         let job = null;
@@ -262,6 +268,7 @@ export const generateAppAssets = async (user, jobId = null) => {
         if (process.env.ENABLE_EXPERIMENTAL_NATIVE_GRADLE === 'true') {
             console.log(`[AssetGen] Starting native Android build for ${appName}...`);
             const buildDir = path.join(process.cwd(), 'builds', brandName);
+            let signing = null, versionCode = job?.versionCode || 1, versionName = job?.versionName || '1.0.0';
             const templateDir = path.join(process.cwd(), 'templates', 'android-base');
             
             try {
@@ -290,15 +297,36 @@ export const generateAppAssets = async (user, jobId = null) => {
                 const gradlePath = path.join(buildDir, 'app', 'build.gradle');
                 let gradleContent = fs.readFileSync(gradlePath, 'utf8');
                 gradleContent = gradleContent.replace('applicationId "com.mksubdata.app"', `applicationId "${packageName || `com.mksubdata.${brandName}`}"`);
-                
-                // Inject dynamic keystore path (OS independent) to avoid breaking on Linux/macOS or different directories
-                const keystorePath = path.join(process.cwd(), 'certs', 'reseller-apps.jks').replace(/\\/g, '/');
-                gradleContent = gradleContent.replace(
-                    /storeFile file\('.*KEYSTORE_PATH_PLACEHOLDER.*'\)/, 
-                    `storeFile file('${keystorePath}')`
-                );
+
+                // Each reseller app is signed with its own dedicated upload key (never a shared/committed key)
+                signing = await ensureSigningKey(user._id, { appName, packageName });
+                const lastDone = await AppBuildJob.findOne({ resellerId: user._id, status: 'completed' }).sort({ versionCode: -1 }).select('versionCode');
+                versionCode = Math.max((lastDone?.versionCode || 0) + 1, job?.versionCode || 1);
+                versionName = job?.versionName || '1.0.' + (versionCode - 1);
+                if (job) await AppBuildJob.findByIdAndUpdate(jobId, { versionCode, versionName });
+
+                const gq = (v) => String(v).replace(/\\/g, '/').replace(/'/g, "\\'");
+                gradleContent = gradleContent
+                    .replace(/storeFile file\('.*?'\)/, `storeFile file('${gq(signing.storeFile)}')`)
+                    .replace(/storePassword\s+'.*?'/, `storePassword '${gq(signing.password)}'`)
+                    .replace(/keyAlias\s+'.*?'/, `keyAlias '${gq(signing.alias)}'`)
+                    .replace(/keyPassword\s+'.*?'/, `keyPassword '${gq(signing.password)}'`)
+                    .replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
+                    .replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
+                if (process.env.ANDROID_BUILD_TOOLS) {
+                    gradleContent = gradleContent.replace(/buildToolsVersion\s+"[^"]*"/, `buildToolsVersion "${process.env.ANDROID_BUILD_TOOLS}"`);
+                } else {
+                    gradleContent = gradleContent.replace(/\s*buildToolsVersion\s+"[^"]*"/, '');
+                }
                 fs.writeFileSync(gradlePath, gradleContent);
-                
+
+                const sdkDir = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
+                if (sdkDir) fs.writeFileSync(path.join(buildDir, 'local.properties'), `sdk.dir=${sdkDir.replace(/\\/g, '/')}\n`);
+
+                // Play Store: HTTPS only
+                const manifestPath = path.join(buildDir, 'app', 'src', 'main', 'AndroidManifest.xml');
+                fs.writeFileSync(manifestPath, fs.readFileSync(manifestPath, 'utf8').replace('android:usesCleartextTraffic="true"', 'android:usesCleartextTraffic="false"'));
+
                 const mainActivityPath = path.join(buildDir, 'app', 'src', 'main', 'java', 'com', 'mksubdata', 'app', 'MainActivity.java');
                 let javaContent = fs.readFileSync(mainActivityPath, 'utf8');
                 javaContent = javaContent.replace('https://mksubdata.com', appUrl);
@@ -307,6 +335,10 @@ export const generateAppAssets = async (user, jobId = null) => {
                 const iconResPath = path.join(buildDir, 'app', 'src', 'main', 'res', 'drawable', 'ic_launcher.png');
                 fs.copyFileSync(iconPath, iconResPath);
                 
+                const javaOk = await new Promise(r => execFile('keytool', ['-help'], () => r(true)).on('error', () => r(false)));
+                if (!javaOk || !(process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT)) {
+                    throw new Error("The server's Android build tools (Java + Android SDK) are not installed. Please contact support.");
+                }
                 await updateJob("Compiling Android Binaries (Gradle AssembleRelease)", 60, "Executing non-blocking background Gradle compilation...");
                 const { exec } = await import('child_process');
                 
@@ -324,18 +356,18 @@ export const generateAppAssets = async (user, jobId = null) => {
                     
                     // Resolve gradle executable
                     const customGradlePath = "C:\\gradle-8.5\\bin\\gradle.bat";
-                    let gradleCmd = 'gradle';
+                    let gradleCmd = process.env.GRADLE_BIN ? `"${process.env.GRADLE_BIN}"` : 'gradle';
                     if (isWindows && fs.existsSync(customGradlePath)) {
                         gradleCmd = `"${customGradlePath}"`;
                     } else if (isWindows) {
                         gradleCmd = 'gradle.bat';
                     }
                     
-                    const buildCmd = `${gradleCmd} assembleRelease --console=plain --no-daemon`;
+                    const buildCmd = `${gradleCmd} assembleRelease bundleRelease --console=plain --no-daemon`;
                     console.log(`[AssetGen] Executing dynamic native build: ${buildCmd}`);
                     
                     // Execute Gradle and DO NOT swallow errors. A failed build must stop the pipeline.
-                    await runExecAsync(buildCmd, { cwd: buildDir, env: { ...process.env, JAVA_OPTS: '-Xmx1024m' } });
+                    await runExecAsync(buildCmd, { cwd: buildDir, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, JAVA_OPTS: '-Xmx1536m' } });
                     
                     let sourceApk = path.join(buildDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
                     if (!fs.existsSync(sourceApk)) sourceApk = path.join(buildDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release-unsigned.apk');
@@ -343,6 +375,41 @@ export const generateAppAssets = async (user, jobId = null) => {
                     if (fs.existsSync(sourceApk)) {
                         fs.copyFileSync(sourceApk, path.join(userAssetsDir, 'app-release.apk'));
                         console.log(`[AssetGen] Native build succeeded and APK moved securely.`);
+
+                        // --- AAB + Play Store documents (private, served only to the owner) ---
+                        await updateJob("Packaging AAB and Play Store documents", 80, "Collecting AAB bundle and generating submission documents...");
+                        const aabSrc = path.join(buildDir, 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab');
+                        if (!fs.existsSync(aabSrc)) throw new Error("Gradle finished but no AAB bundle was produced.");
+                        const privDir = path.join(APP_BUILDS_DIR, String(user._id), `v${versionCode}`);
+                        fs.rmSync(privDir, { recursive: true, force: true });
+                        fs.mkdirSync(path.join(privDir, 'store-assets'), { recursive: true });
+                        fs.copyFileSync(aabSrc, path.join(privDir, `${brandName}-release.aab`));
+                        fs.copyFileSync(path.join(userAssetsDir, 'app-release.apk'), path.join(privDir, `${brandName}-release.apk`));
+                        fs.copyFileSync(path.join(userAssetsDir, 'icon-512x512.png'), path.join(privDir, 'store-assets', 'icon-512.png'));
+                        fs.copyFileSync(path.join(userAssetsDir, 'feature_graphic.png'), path.join(privDir, 'store-assets', 'feature-graphic.png'));
+                        generateStoreDocs(path.join(privDir, 'documents'), {
+                            appName, packageName, versionName, versionCode, brand: brandName, tenantDomain,
+                            supportEmail: user.branding?.contactEmail || user.email,
+                            primaryColor, sha256: signing?.sha256
+                        });
+                        const archiverModule = await import('archiver');
+                        const ZipArchive = archiverModule.ZipArchive || archiverModule.default?.ZipArchive;
+                        const zipPath = path.join(privDir, `${brandName}-playstore-package-v${versionCode}.zip`);
+                        await new Promise((resolve, reject) => {
+                            const out = fs.createWriteStream(zipPath);
+                            const zip = new ZipArchive({ zlib: { level: 9 } });
+                            out.on('close', resolve); zip.on('error', reject); zip.pipe(out);
+                            zip.file(path.join(privDir, `${brandName}-release.aab`), { name: `${brandName}-release.aab` });
+                            zip.file(path.join(privDir, `${brandName}-release.apk`), { name: `${brandName}-release.apk` });
+                            zip.directory(path.join(privDir, 'store-assets'), 'store-assets');
+                            zip.directory(path.join(privDir, 'documents'), 'documents');
+                            zip.finalize();
+                        });
+                        // keep only the 5 most recent versions on disk
+                        const resellerDir = path.join(APP_BUILDS_DIR, String(user._id));
+                        fs.readdirSync(resellerDir).filter(d => /^v\d+$/.test(d)).sort((x, y) => Number(y.slice(1)) - Number(x.slice(1))).slice(5)
+                            .forEach(d => fs.rmSync(path.join(resellerDir, d), { recursive: true, force: true }));
+                        aabInfo = { versionCode, versionName, aabSize: (fs.statSync(path.join(privDir, `${brandName}-release.aab`)).size / (1024 * 1024)).toFixed(1) + ' MB' };
                     } else {
                         throw new Error("Gradle compilation succeeded but no APK artifact was found in the output directory.");
                     }
@@ -388,6 +455,14 @@ export const generateAppAssets = async (user, jobId = null) => {
             screenshots: screenshots,
             isReady: true,
             lastGeneratedAt: new Date(),
+            ...(aabInfo ? {
+                aabUrl: '/api/reseller/app-build/download/aab',
+                docsUrl: '/api/reseller/app-build/download/docs',
+                packageZipUrl: '/api/reseller/app-build/download/package',
+                aabFileSize: aabInfo.aabSize,
+                versionCode: aabInfo.versionCode,
+                versionName: aabInfo.versionName
+            } : {}),
             pwaUrl: `https://${tenantDomain}`
         };
 
@@ -397,6 +472,12 @@ export const generateAppAssets = async (user, jobId = null) => {
             request.apkUrl = apkUrl;
             request.apkFileSize = calculatedSize;
             request.apkUploadedAt = new Date();
+            if (aabInfo) {
+                request.aabUrl = '/api/reseller/app-build/download/aab';
+                request.aabFileSize = aabInfo.aabSize;
+                request.aabUploadedAt = new Date();
+                request.appVersion = aabInfo.versionName;
+            }
             request.status = 'APK Ready';
             request.adminNotes = `Branded APK successfully generated and stored in cloud repository (${calculatedSize}).`;
             await request.save();

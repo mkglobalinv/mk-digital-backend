@@ -3,7 +3,7 @@ import {
     Smartphone, Upload, CheckCircle, AlertTriangle, Shield, 
     Palette, Save, ChevronRight, ChevronLeft, Crown,
     Sparkles, Rocket, Clock, Download, Share2, HelpCircle,
-    Check, Loader2, Info, ArrowRight, Layers, Wifi, Zap
+    Check, Loader2, Info, ArrowRight, Layers, Wifi, Zap, RefreshCw
 } from 'lucide-react';
 import { io } from "socket.io-client";
 import API from '../../api';
@@ -63,6 +63,7 @@ const ResellerApp = ({ user, refreshUser }) => {
                     status: data.status,
                     apkUrl: data.apkUrl || prev?.apkUrl,
                     apkFileSize: data.apkFileSize || prev?.apkFileSize,
+                    aabUrl: data.aabUrl || prev?.aabUrl,
                     deliveryDate: data.deliveryDate || prev?.deliveryDate
                 }));
             }
@@ -205,7 +206,22 @@ const ResellerApp = ({ user, refreshUser }) => {
         }
     };
 
-    const isEnabled = user?.features?.apk_generation;
+    const isEnabled = user?.resellerTier === 'premium' || user?.role === 'admin';
+
+    const downloadArtifact = async (kind) => {
+        setMsg({ type: '', text: '' });
+        try {
+            const res = await API.get(`/api/reseller/app-build/download/${kind}`, { responseType: 'blob' });
+            const cd = res.headers?.['content-disposition'] || '';
+            const name = (cd.match(/filename="?([^";]+)"?/) || [])[1] || `app-${kind}`;
+            const url = window.URL.createObjectURL(res.data);
+            const a = document.createElement('a');
+            a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+            window.URL.revokeObjectURL(url);
+        } catch (err) {
+            setMsg({ type: 'error', text: 'Download failed. Please rebuild your app and try again.' });
+        }
+    };
 
     // Feature Check
     if (!isEnabled) {
@@ -261,8 +277,8 @@ const ResellerApp = ({ user, refreshUser }) => {
         { title: "Your Mobile App is Ready", desc: "Ready" }
     ];
 
-    const isSuccessStatus = currentStatus === 'Ready';
-    const isErrorStatus = currentStatus === 'Revision Required';
+    const isSuccessStatus = ['Ready', 'APK Ready', 'Ready for Delivery', 'Delivered'].includes(currentStatus);
+    const isErrorStatus = ['Revision Required', 'Build Failed', 'Failed Build'].includes(currentStatus);
 
     const getStatusMessage = (status) => {
         if (status === 'Pending Review') return 'App Request Submitted';
@@ -711,6 +727,20 @@ const ResellerApp = ({ user, refreshUser }) => {
                                             </a>
                                         )}
  
+                                        {requestData.aabUrl && (
+                                            <>
+                                                <button className="primary-dl-btn" onClick={() => downloadArtifact('aab')}>
+                                                    <Download size={18} /> Download Play Store Bundle (AAB)
+                                                </button>
+                                                <button className="secondary-share-btn" onClick={() => downloadArtifact('docs')}>
+                                                    <Download size={16} /> Download Play Store Documents
+                                                </button>
+                                                <button className="secondary-share-btn" onClick={() => downloadArtifact('package')}>
+                                                    <Download size={16} /> Download Full Package (ZIP)
+                                                </button>
+                                            </>
+                                        )}
+
                                         <button 
                                             className="secondary-share-btn"
                                             onClick={() => {
@@ -738,6 +768,9 @@ const ResellerApp = ({ user, refreshUser }) => {
                                             <strong>Admin Feedback:</strong> {requestData.adminNotes}
                                         </div>
                                     )}
+                                    <button className="primary-dl-btn" onClick={handleRetryBuild} disabled={loading} style={{ marginTop: '12px' }}>
+                                        <RefreshCw size={16} /> {loading ? 'Starting...' : 'Retry Build'}
+                                    </button>
                                 </div>
                             )}
 

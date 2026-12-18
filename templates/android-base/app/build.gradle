@@ -18,9 +18,9 @@ android {
     signingConfigs {
         release {
             storeFile file('KEYSTORE_PATH_PLACEHOLDER')
-            storePassword 'mksubdata2024'
+            storePassword 'REPLACED_AT_BUILD'
             keyAlias 'reseller_alias'
-            keyPassword 'mksubdata2024'
+            keyPassword 'REPLACED_AT_BUILD'
         }
     }
     buildTypes {

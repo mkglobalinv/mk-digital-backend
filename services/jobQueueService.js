@@ -11,7 +11,7 @@ import Notification from "../models/Notification.js";
 
 class AppJobQueue {
     constructor() {
-        this.concurrency = 3;
+        this.concurrency = process.env.ENABLE_EXPERIMENTAL_NATIVE_GRADLE === 'true' ? 1 : 3; // Gradle builds are RAM-heavy
         this.activeJobs = 0;
         this.isProcessing = false;
         this.pollInterval = 5000; // Poll every 5 seconds
@@ -103,12 +103,12 @@ class AppJobQueue {
     }
 
     async executeJob(job) {
-        const timeoutMs = 10 * 60 * 1000; // 10 minute timeout
+        const timeoutMs = 25 * 60 * 1000; // 25 minute timeout (first Gradle run downloads dependencies)
         let timeoutHandle;
 
         const timeoutPromise = new Promise((_, reject) => {
             timeoutHandle = setTimeout(() => {
-                reject(new Error("Build process timed out after 10 minutes."));
+                reject(new Error("Build process timed out after 25 minutes."));
             }, timeoutMs);
         });
 

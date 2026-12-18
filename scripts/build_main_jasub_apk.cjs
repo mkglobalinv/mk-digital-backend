@@ -38,9 +38,11 @@ async function buildMainAppAPK() {
     let gradle = fs.readFileSync(gradlePath, 'utf8');
     gradle = gradle.replace(/applicationId\s+"com\.mksubdata\.app"/, 'applicationId "com.jasub.app"');
     gradle = gradle.replace(/storeFile\s+file\(['"]KEYSTORE_PATH_PLACEHOLDER['"]\)/, `storeFile file('${KEYSTORE_GRADLE_PATH}')`);
-    gradle = gradle.replace(/storePassword\s+'mksubdata2024'/, `storePassword 'jasub_prod_2026'`);
+    const KS_PASS = process.env.JASUB_KEYSTORE_PASSWORD;
+    if (!KS_PASS) { console.error("ERROR: set JASUB_KEYSTORE_PASSWORD in the environment."); process.exit(1); }
+    gradle = gradle.replace(/storePassword\s+'.*?'/, `storePassword '${KS_PASS}'`);
     gradle = gradle.replace(/keyAlias\s+'reseller_alias'/, `keyAlias 'jasub_main'`);
-    gradle = gradle.replace(/keyPassword\s+'mksubdata2024'/, `keyPassword 'jasub_prod_2026'`);
+    gradle = gradle.replace(/keyPassword\s+'.*?'/, `keyPassword '${KS_PASS}'`);
     fs.writeFileSync(gradlePath, gradle);
 
     // Generate ic_launcher.png

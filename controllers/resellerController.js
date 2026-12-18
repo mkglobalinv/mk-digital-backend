@@ -13,6 +13,9 @@ import AppRequest from "../models/AppRequest.js";
 import CustomDomainRequest from "../models/CustomDomainRequest.js";
 import Content from "../models/Content.js";
 import { jobQueue } from "../services/jobQueueService.js";
+import fs from "fs";
+import path from "path";
+import { APP_BUILDS_DIR } from "../services/appAssetService.js";
 import socketService from "../services/socketService.js";
 import { getAnalyticsFromSupabase } from "../services/supabaseAnalytics.js";
 import { insertLedgerEntry } from "../services/supabaseLedger.js";
@@ -1037,8 +1040,8 @@ export const saveAppSettings = async (req, res) => {
         const user = await User.findById(req.user.id);
         
         // Feature gate
-        if (!user.features?.apk_generation && user.role !== 'admin') {
-            return res.status(403).json({ message: "APK generation is an advanced feature. Please activate Website Hosting & Maintenance." });
+        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
+            return res.status(403).json({ message: "Mobile app building is a Premium reseller feature.", upgradeRequired: true });
         }
 
         // Clean and update settings
@@ -1190,8 +1193,8 @@ export const getBuildHistory = async (req, res) => {
 export const submitAppRequest = async (req, res) => {
     try {
         const user = await User.findById(req.user.id);
-        if (!user.features?.apk_generation && user.role !== 'admin') {
-            return res.status(403).json({ message: "Mobile App generation is an Advanced Business feature. Please activate Website Hosting & Maintenance." });
+        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
+            return res.status(403).json({ message: "Mobile app building is a Premium reseller feature.", upgradeRequired: true });
         }
 
         const { appName, logo, primaryColor, accentColor, splashScreen, supportEmail, notes } = req.body;
@@ -1208,7 +1211,8 @@ export const submitAppRequest = async (req, res) => {
 
         // Hybrid Managed Studio Precomputed Properties
         const cleanAppNameStr = (appName || 'app').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const computedPackageName = `com.${cleanAppNameStr || 'app'}.app`;
+        // The package name must never change after the first Play Store upload, so reuse it once set
+        const computedPackageName = user.appSettings?.packageName || `com.ninejasub.${cleanAppNameStr || 'app'}`;
         const computedAppUrl = `https://${user.subdomain || cleanAppNameStr || 'app'}.9jasub.com`;
         
         const computedManifest = {
@@ -1296,14 +1300,34 @@ export const submitAppRequest = async (req, res) => {
         await user.save();
 
         // Emit socket updates to dashboard
+        // Premium auto-build: start generating APK + AAB + Play Store documents right away
+        let jobId = null;
+        try {
+            user.appSettings.packageName = computedPackageName;
+            const job = await jobQueue.enqueueJob(user._id, appName, computedPackageName);
+            jobId = job._id;
+            user.appSettings.lastBuildJob = job._id;
+            user.appSettings.managedStatus = 'Generating...';
+            user.markModified('appSettings');
+            await user.save();
+            request.status = 'Generating...';
+            request.adminNotes = 'Automatic build started.';
+            await request.save();
+        } catch (buildErr) {
+            console.error("[SubmitAppRequest] Could not queue automatic build:", buildErr.message);
+        }
+
         socketService.emitAppBuildStatus(user._id, {
-            status: 'Pending Review',
+            status: request.status,
             appName: request.appName
         });
 
         res.json({
             status: 'success',
-            message: 'App request submitted successfully. Our team will review your application.',
+            message: jobId
+                ? 'Your app is being built automatically. This usually takes a few minutes.'
+                : 'App request saved. The automatic build could not start; please press Retry Build.',
+            jobId,
             request
         });
     } catch (err) {
@@ -1793,5 +1817,59 @@ export const toggleManualService = async (req, res) => {
     } catch (error) {
         console.error('[ResellerController] toggleManualService error:', error);
         return res.status(500).json({ status: 'error', message: 'Internal Server Error' });
+    }
+};
+
+
+// --- PREMIUM: authenticated download of the latest APK / AAB / Play Store documents ---
+const ARTIFACT_KINDS = { apk: '-release.apk', aab: '-release.aab' };
+
+export const downloadAppArtifact = async (req, res) => {
+    try {
+        const kind = req.params.kind;
+        const user = await User.findById(req.user.id);
+        if (!user) return res.status(404).json({ message: "Account not found." });
+        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
+            return res.status(403).json({ message: "Premium Feature Required", upgradeRequired: true });
+        }
+        const ga = user.appSettings?.generatedAssets;
+        const versionCode = Number(ga?.versionCode);
+        if (!ga?.isReady || !Number.isInteger(versionCode) || versionCode < 1) {
+            return res.status(404).json({ message: "No completed build yet. Start a build first." });
+        }
+        const brand = String(user.appSettings?.appName || user.branding?.siteName || 'app').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const dir = path.join(APP_BUILDS_DIR, String(user._id), `v${versionCode}`);
+
+        let file, downloadName;
+        if (ARTIFACT_KINDS[kind]) {
+            downloadName = `${brand}${ARTIFACT_KINDS[kind]}`;
+            file = path.join(dir, downloadName);
+        } else if (kind === 'package') {
+            downloadName = `${brand}-playstore-package-v${versionCode}.zip`;
+            file = path.join(dir, downloadName);
+        } else if (kind === 'docs') {
+            downloadName = `${brand}-documents-v${versionCode}.zip`;
+            file = path.join(dir, downloadName);
+            if (!fs.existsSync(file)) {
+                const archiverModule = await import('archiver');
+                const ZipArchive = archiverModule.ZipArchive || archiverModule.default?.ZipArchive;
+                const docsDir = path.join(dir, 'documents');
+                if (!fs.existsSync(docsDir)) return res.status(404).json({ message: "Documents not found for this build." });
+                await new Promise((resolve, reject) => {
+                    const out = fs.createWriteStream(file);
+                    const zip = new ZipArchive({ zlib: { level: 9 } });
+                    out.on('close', resolve); zip.on('error', reject); zip.pipe(out);
+                    zip.directory(docsDir, false);
+                    zip.finalize();
+                });
+            }
+        } else {
+            return res.status(400).json({ message: "Unknown file type. Use apk, aab, docs or package." });
+        }
+        if (!fs.existsSync(file)) return res.status(404).json({ message: "File not found. Please rebuild your app." });
+        res.download(file, downloadName);
+    } catch (err) {
+        console.error("[DownloadAppArtifact Error]", err);
+        res.status(500).json({ message: "Download failed." });
     }
 };
