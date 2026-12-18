@@ -24,6 +24,9 @@ import {
   MapPin,
   Mail,
   CheckCircle2,
+  Printer,
+  Fingerprint,
+  FileText,
   Lock,
   KeyRound
 } from 'lucide-react';
@@ -35,7 +38,7 @@ import './storefront/storefrontVariants.css';
 import './storefront/storefrontPolish.css';
 import { resolveStorefront } from './storefront/storefrontConfig';
 
-const ICONS = { Wifi, Smartphone, Lightbulb, Tv, GraduationCap, Wallet };
+const ICONS = { Wifi, Smartphone, Lightbulb, Tv, GraduationCap, Wallet, Printer, Fingerprint, FileText };
 
 // Mirrors the main 9jasub.com marketing site's actual Hero.tsx trust-badge
 // row (same 4 icons/positions), so reseller sites share its visual language
@@ -64,11 +67,23 @@ const CTALink = ({ to, previewMode, className, children, onClick, style }) =>
   );
 
 const STAT_ICONS = [Activity, Clock, Zap, ShieldCheck];
-const ORDER = {
-  modern: ['trust', 'features', 'bills', 'preview', 'wallet', 'stats', 'steps', 'security', 'about', 'why', 'faq'],
-  bold: ['trust', 'features', 'wallet', 'bills', 'steps', 'security', 'about', 'why', 'preview', 'faq'],
-  minimal: ['features', 'bills', 'steps', 'wallet', 'about', 'why', 'security', 'faq'],
-  spotlight: ['trust', 'preview', 'features', 'bills', 'wallet', 'security', 'steps', 'about', 'why', 'faq'],
+const ORDERS = {
+  modern: [
+    ['trust', 'features', 'bills', 'preview', 'wallet', 'stats', 'steps', 'security', 'about', 'why', 'faq'],
+    ['features', 'trust', 'preview', 'wallet', 'bills', 'steps', 'stats', 'why', 'about', 'security', 'faq'],
+  ],
+  bold: [
+    ['trust', 'features', 'wallet', 'bills', 'steps', 'security', 'about', 'why', 'preview', 'faq'],
+    ['features', 'steps', 'trust', 'bills', 'wallet', 'why', 'security', 'about', 'preview', 'faq'],
+  ],
+  minimal: [
+    ['features', 'bills', 'steps', 'wallet', 'about', 'why', 'security', 'faq'],
+    ['features', 'wallet', 'bills', 'why', 'steps', 'about', 'security', 'faq'],
+  ],
+  spotlight: [
+    ['trust', 'preview', 'features', 'bills', 'wallet', 'security', 'steps', 'about', 'why', 'faq'],
+    ['preview', 'features', 'trust', 'wallet', 'bills', 'steps', 'why', 'security', 'about', 'faq'],
+  ],
 };
 
 // Extra detail shown on each service card (tag + supported providers + action word)
@@ -78,6 +93,9 @@ const SERVICE_META = {
   electricity: { tag: 'Instant tokens', nets: 'All prepaid & postpaid DisCos', act: 'Pay Electricity' },
   cable: { tag: 'Fast renewal', nets: 'DStv · GOtv · StarTimes', act: 'Renew TV' },
   exam: { tag: 'Instant PINs', nets: 'WAEC · NECO · JAMB', act: 'Buy Exam Pins' },
+  epin: { tag: 'Recharge printing', nets: 'MTN · Airtel · Glo · 9mobile', act: 'Print PINs' },
+  identity: { tag: 'Verification', nets: 'NIN · BVN', act: 'Get Started' },
+  docs: { tag: 'Documents', nets: 'Court affidavit · Birth attestation', act: 'Get Started' },
   wallet: { tag: 'Bank transfer', nets: 'Funds reflect automatically', act: 'Fund Wallet' },
 };
 
@@ -89,7 +107,6 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
   const logoUrl = siteInfo?.branding?.logo || null;
   const primaryColor = siteInfo?.branding?.primaryColor || '#6366f1';
   const supportEmail = getSiteSupportEmail(siteInfo);
-  const whatsapp = (siteInfo?.branding?.whatsappNumber || '').replace(/[^\d+]/g, '');
   const cfg = resolveStorefront({ ...siteInfo, branding: { ...(siteInfo?.branding || {}), siteName } });
   const layout = cfg.layout;
   const heroPhoto = cfg.heroImage || resellerHeroSupport;
@@ -138,11 +155,6 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
       <CTALink to="/login" previewMode={previewMode} className="saas-btn-secondary saas-btn-large">
         Login
       </CTALink>
-      {whatsapp && (
-        <a href={`https://wa.me/${whatsapp.replace('+', '')}`} target="_blank" rel="noopener noreferrer" className="saas-btn-secondary saas-btn-large sf-wa-btn">
-          <MessageCircle size={18} /> WhatsApp
-        </a>
-      )}
     </div>
   );
 
@@ -242,7 +254,7 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
         <div className="sf-trust3-grid">
           <div className="sf-trust3-card"><span className="sf-trust3-ico"><Zap size={20} /></span><div><h3>Automated instant delivery</h3><p>Orders are processed by the system the moment you pay - no waiting for a person.</p></div></div>
           <div className="sf-trust3-card"><span className="sf-trust3-ico"><ShieldCheck size={20} /></span><div><h3>Safe, secure payments</h3><p>Your wallet is protected by your own password and transaction PIN.</p></div></div>
-          <div className="sf-trust3-card"><span className="sf-trust3-ico"><Headphones size={20} /></span><div><h3>Real customer support</h3><p>Questions about an order? Reach the team by WhatsApp or email any time.</p></div></div>
+          <div className="sf-trust3-card"><span className="sf-trust3-ico"><Headphones size={20} /></span><div><h3>Real customer support</h3><p>Questions about an order? Reach the support team any time through your account.</p></div></div>
         </div>
       </section>
     ),
@@ -385,7 +397,7 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
   };
 
   return (
-    <div className={`saas-container sf-layout-${layout}`} style={{ '--theme-primary': primaryColor }}>
+    <div className={`saas-container sf-layout-${layout} sf-font-${cfg.look.font} sf-rad-${cfg.look.radius} sf-pat-${cfg.look.pattern}`} style={{ '--theme-primary': primaryColor }}>
 
       {/* HEADER */}
       <header className={`saas-header ${isScrolled ? 'saas-scrolled' : ''}`}>
@@ -448,7 +460,7 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
         </div>
       </section>
 
-      {ORDER[layout].map((k) => sectionNodes[k] || null)}
+      {ORDERS[layout][cfg.look.order % 2].map((k) => sectionNodes[k] || null)}
 
       {/* FINAL CTA */}
       <section className="saas-cta">
@@ -460,11 +472,6 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
         </CTALink>
       </section>
 
-      {whatsapp && (
-        <a href={`https://wa.me/${whatsapp.replace('+', '')}`} target="_blank" rel="noopener noreferrer" className="sf-wa-float" aria-label="Chat on WhatsApp">
-          <MessageCircle size={26} />
-        </a>
-      )}
 
       {/* MOBILE ACTION BAR */}
       <div className="sf-mbar">
@@ -495,7 +502,6 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
             <div className="saas-footer-col">
               <h4>Contact</h4>
               {supportEmail && <a href={`mailto:${supportEmail}`}><Mail size={14} /> {supportEmail}</a>}
-              {whatsapp && <a href={`https://wa.me/${whatsapp.replace('+', '')}`} target="_blank" rel="noopener noreferrer"><MessageCircle size={14} /> WhatsApp</a>}
               {cfg.phone && <a href={`tel:${cfg.phone.replace(/[^\d+]/g, '')}`}><Phone size={14} /> {cfg.phone}</a>}
               {cfg.address && <span className="sf-footer-line"><MapPin size={14} /> {cfg.address}</span>}
               <a href="/privacy-policy">Privacy Policy</a>

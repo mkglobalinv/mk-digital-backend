@@ -1,6 +1,6 @@
 // Validates the landing-page settings a reseller saves (branding.storefront). Mirrors the client-side normaliser.
 const LAYOUTS = ['auto', 'modern', 'bold', 'minimal', 'spotlight'];
-const SERVICES = ['data', 'airtime', 'electricity', 'cable', 'exam', 'wallet'];
+const SERVICES = ['data', 'airtime', 'epin', 'electricity', 'cable', 'exam', 'identity', 'docs', 'wallet'];
 const SECTIONS = ['stats', 'preview', 'steps', 'why', 'faq', 'about'];
 
 const clean = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, max) : '');

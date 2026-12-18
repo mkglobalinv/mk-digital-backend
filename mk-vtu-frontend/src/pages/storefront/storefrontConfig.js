@@ -9,14 +9,19 @@ export const LAYOUTS = [
   { id: 'spotlight', label: 'Spotlight', hint: 'App screen beside the headline' },
 ];
 
+// Mirrors what the platform really sells (see the in-app Services page and Identity services).
 export const SERVICE_CATALOG = [
-  { id: 'data', icon: 'Wifi', title: 'Data Bundles', text: 'Access high-speed internet across all networks at unbeatable discounted rates.', control: 'data' },
-  { id: 'airtime', icon: 'Smartphone', title: 'Instant Airtime', text: 'Recharge your line seamlessly and enjoy fast delivery on every top-up.', control: 'airtime' },
-  { id: 'electricity', icon: 'Lightbulb', title: 'Utility Bills', text: 'Clear your prepaid and postpaid electricity bills instantly from your couch.', control: 'electricity' },
-  { id: 'cable', icon: 'Tv', title: 'Cable TV', text: 'Never miss a show. Renew DSTV, GOTV, and Startimes without delays.', control: 'cable' },
-  { id: 'exam', icon: 'GraduationCap', title: 'Exam Pins', text: 'Instantly generate result checking tokens for WAEC, NECO, and JAMB.', control: null },
-  { id: 'wallet', icon: 'Wallet', title: 'Secure Wallet', text: 'Fund your account via automated bank transfers with bank-level encryption.', control: null },
+  { id: 'data', icon: 'Wifi', title: 'Data Bundles', text: 'SME, CG and gifting data plans for every network at discounted rates.', control: 'data' },
+  { id: 'airtime', icon: 'Smartphone', title: 'Instant Airtime', text: 'Top up any line in seconds, with fast delivery on every recharge.', control: 'airtime' },
+  { id: 'epin', icon: 'Printer', title: 'Airtime PIN', text: 'Print recharge cards for any network - ready to use or to share.', control: 'airtime' },
+  { id: 'electricity', icon: 'Lightbulb', title: 'Electricity Bills', text: 'Pay prepaid and postpaid electricity bills and get your token instantly.', control: 'electricity' },
+  { id: 'cable', icon: 'Tv', title: 'Cable TV', text: 'Renew DStv, GOtv and StarTimes without delays.', control: 'cable' },
+  { id: 'exam', icon: 'GraduationCap', title: 'Exam Pins', text: 'Buy WAEC, NECO and JAMB result-checking and registration pins.', control: null },
+  { id: 'identity', icon: 'Fingerprint', title: 'NIN & BVN Services', text: 'Verify your NIN and BVN and request modifications from your phone.', control: null },
+  { id: 'docs', icon: 'FileText', title: 'Legal Documents', text: 'Court affidavits and birth attestation letters, prepared and delivered online.', control: null },
+  { id: 'wallet', icon: 'Wallet', title: 'Secure Wallet', text: 'Fund your account by bank transfer and pay for everything from one balance.', control: null },
 ];
+const DEFAULT_SERVICE_IDS = ['data', 'airtime', 'epin', 'electricity', 'cable', 'exam', 'identity', 'docs'];
 
 export const DEFAULT_STATS = [
   { value: '24/7', label: 'Always Available' },
@@ -26,19 +31,29 @@ export const DEFAULT_STATS = [
 ];
 
 const HEADLINES = [
-  { title: 'Digital payments,', highlight: 'simplified.', sub: 'Purchase affordable data, airtime, and pay bills instantly. Experience seamless, secure transactions without the wait.' },
+  { title: 'Digital payments,', highlight: 'simplified.', sub: 'Buy data, airtime and pay bills instantly. Seamless, secure transactions without the wait.' },
   { title: 'Top up. Pay bills.', highlight: 'Done in seconds.', sub: 'Everything you recharge or pay for, in one simple place built for speed and low prices.' },
   { title: 'Cheap data.', highlight: 'Instant airtime.', sub: 'Stay connected for less. Fund your wallet once and buy anything in a few taps.' },
   { title: 'Recharge smarter with', highlight: '{name}.', sub: 'Affordable data, airtime, electricity and TV subscriptions delivered the moment you pay.' },
   { title: 'Pay bills without', highlight: 'the stress.', sub: 'Electricity, cable TV, data and airtime from your phone, any time of the day or night.' },
   { title: 'Your trusted place for', highlight: 'data & airtime.', sub: 'Reliable service, fair prices and friendly support from {name}.' },
+  { title: 'All your recharge needs,', highlight: 'one wallet.', sub: 'Data, airtime, bills, exam pins and more - paid from a single balance.' },
+  { title: 'Data that never', highlight: 'runs out on you.', sub: 'Affordable bundles for every network, delivered straight to your line.' },
+  { title: 'Fast. Cheap.', highlight: 'Reliable.', sub: 'The easy way to buy data, airtime and pay your bills in Nigeria.' },
+  { title: 'Stay connected with', highlight: '{name}.', sub: 'Instant top-ups and bill payments you can count on, day or night.' },
 ];
-const CTA_WORDS = ['Create Account', 'Sign Up Now', 'Get Started', 'Register Free'];
+const CTA_WORDS = ['Create Account', 'Sign Up Now', 'Get Started', 'Register Free', 'Open Free Account'];
+
+export const DEFAULT_SERVICES = DEFAULT_SERVICE_IDS;
 
 export const hashString = (s) => {
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
-  return Math.abs(h);
+  // FNV-1a followed by a murmur-style finaliser so every bit of the result is well mixed
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  h ^= h >>> 16; h = Math.imul(h, 2246822507);
+  h ^= h >>> 13; h = Math.imul(h, 3266489909);
+  h ^= h >>> 16;
+  return h >>> 0;
 };
 
 const fill = (t, name) => String(t || '').replace(/\{name\}/g, name);
@@ -62,7 +77,7 @@ export const normalizeStorefront = (raw = {}) => {
     aboutText: clean(r.aboutText, 700),
     phone: clean(r.phone, 30),
     address: clean(r.address, 140),
-    services: Array.isArray(r.services) ? r.services.filter((s) => SERVICE_CATALOG.some((c) => c.id === s)).slice(0, 8) : null,
+    services: Array.isArray(r.services) ? r.services.filter((s) => SERVICE_CATALOG.some((c) => c.id === s)).slice(0, 9) : null,
     sections,
     stats: Array.isArray(r.stats) ? r.stats.slice(0, 4).map((s) => ({ value: clean(s?.value, 14), label: clean(s?.label, 28) })).filter((s) => s.value && s.label) : [],
     faqs: Array.isArray(r.faqs) ? r.faqs.slice(0, 8).map((f) => ({ q: clean(f?.q, 120), a: clean(f?.a, 500) })).filter((f) => f.q && f.a) : [],
@@ -76,15 +91,21 @@ export const resolveStorefront = (siteInfo) => {
   const seed = hashString(`${siteInfo?._id || ''}${name}`.toLowerCase());
 
   const layout = sf.layout !== 'auto' ? sf.layout : LAYOUTS[seed % LAYOUTS.length].id;
-  const pick = HEADLINES[(seed >> 3) % HEADLINES.length];
-  const ctaDefault = CTA_WORDS[(seed >> 5) % CTA_WORDS.length];
+  const pick = HEADLINES[(seed >>> 3) % HEADLINES.length];
+  const look = {
+    font: ['inter', 'poppins', 'jakarta', 'dmsans', 'manrope'][(seed >>> 7) % 5],
+    radius: ['soft', 'round', 'sharp'][(seed >>> 11) % 3],
+    pattern: ['blobs', 'dots', 'grid', 'clean'][(seed >>> 13) % 4],
+    order: (seed >>> 17) % 2,
+  };
+  const ctaDefault = CTA_WORDS[(seed >>> 5) % CTA_WORDS.length];
 
   // Only advertise services the store really sells (switched off services are hidden automatically)
   const control = siteInfo?.serviceControl || {};
-  let services = (sf.services && sf.services.length ? sf.services : SERVICE_CATALOG.map((s) => s.id))
+  let services = (sf.services && sf.services.length ? sf.services : DEFAULT_SERVICE_IDS)
     .map((id) => SERVICE_CATALOG.find((s) => s.id === id))
     .filter((s) => s && (!s.control || control[s.control] !== false));
-  if (!services.length) services = SERVICE_CATALOG;
+  if (!services.length) services = SERVICE_CATALOG.filter((s) => DEFAULT_SERVICE_IDS.includes(s.id));
 
   const defaultSections = { stats: layout !== 'minimal', preview: layout === 'modern' || layout === 'spotlight', steps: true, why: layout !== 'minimal', faq: true, about: !!sf.aboutText };
   const sections = { ...defaultSections, ...sf.sections };
@@ -114,6 +135,7 @@ export const resolveStorefront = (siteInfo) => {
     sections,
     stats: sf.stats.length ? sf.stats : DEFAULT_STATS,
     faqs: sf.faqs.length ? sf.faqs : defaultFaqs,
+    look,
     seed,
   };
 };

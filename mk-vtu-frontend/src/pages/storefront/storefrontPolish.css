@@ -1,3 +1,4 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Poppins:wght@400;500;600;700;800&display=swap');
 /* Professional polish layer: depth, rhythm, motion. Uses the store's own colour. */
 .saas-container { --sf-ring: color-mix(in srgb, var(--theme-primary) 18%, transparent); background: #fff; -webkit-font-smoothing: antialiased; }
 .saas-container h1, .saas-container h2, .saas-container h3 { letter-spacing: -0.025em; }
@@ -175,3 +176,19 @@
 .saas-footer h4, .saas-footer .saas-footer-logo-text, .saas-footer-brand span { color:#fff; }
 .saas-footer-desc, .saas-footer-bottom, .sf-footer-line { color:#94a3b8; }
 @media (min-width: 901px) { .sf-svc-grid { grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); } }
+
+/* ===== per-store look: font, corner style, hero pattern (chosen automatically from the store) ===== */
+.sf-font-poppins, .sf-font-poppins .saas-site-name { font-family: 'Poppins', system-ui, sans-serif; }
+.sf-font-jakarta, .sf-font-jakarta .saas-site-name { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; }
+.sf-font-dmsans, .sf-font-dmsans .saas-site-name { font-family: 'DM Sans', system-ui, sans-serif; }
+.sf-font-manrope, .sf-font-manrope .saas-site-name { font-family: 'Manrope', system-ui, sans-serif; }
+.sf-font-poppins h1, .sf-font-poppins h2, .sf-font-poppins h3 { letter-spacing: -0.015em; }
+
+.sf-rad-round .saas-btn-primary, .sf-rad-round .saas-btn-secondary, .sf-rad-round .saas-btn-outline, .sf-rad-round .sf-mbar a { border-radius: 999px; }
+.sf-rad-round .sf-svc-card, .sf-rad-round .sf-trust3-card, .sf-rad-round .saas-benefit-card, .sf-rad-round .saas-faq-item { border-radius: 28px; }
+.sf-rad-sharp .saas-btn-primary, .sf-rad-sharp .saas-btn-secondary, .sf-rad-sharp .saas-btn-outline, .sf-rad-sharp .sf-mbar a, .sf-rad-sharp .sf-svc-ico, .sf-rad-sharp .sf-trust3-ico { border-radius: 6px; }
+.sf-rad-sharp .sf-svc-card, .sf-rad-sharp .sf-trust3-card, .sf-rad-sharp .saas-benefit-card, .sf-rad-sharp .saas-faq-item, .sf-rad-sharp .sf-quick-inner, .sf-rad-sharp .sf-quick-tile, .sf-rad-sharp .sf-row-panel, .sf-rad-sharp .sf-security, .sf-rad-sharp .saas-cta { border-radius: 10px; }
+
+:is(.sf-layout-modern,.sf-layout-minimal,.sf-layout-spotlight).sf-pat-dots .saas-hero { background-image: radial-gradient(color-mix(in srgb, var(--theme-primary) 22%, transparent) 1.3px, transparent 1.3px); background-size: 22px 22px; }
+:is(.sf-layout-modern,.sf-layout-minimal,.sf-layout-spotlight).sf-pat-grid .saas-hero { background-image: linear-gradient(color-mix(in srgb, var(--theme-primary) 9%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in srgb, var(--theme-primary) 9%, transparent) 1px, transparent 1px); background-size: 36px 36px; }
+.sf-pat-clean .saas-hero-bg-gradient, .sf-pat-clean .saas-hero-bg-glow { display: none; }
