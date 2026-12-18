@@ -1891,16 +1891,23 @@ const sendAppArtifact = async (userId, kind, res, onReady) => {
 
 export const downloadAppArtifact = (req, res) => sendAppArtifact(req.user.id, req.params.kind, res);
 
+// Dedicated secret for download links (never the built-in fallback used elsewhere)
+const downloadLinkSecret = () => {
+    const k = process.env.APP_KEY_SECRET || process.env.JWT_SECRET;
+    if (!k) throw new Error('APP_KEY_SECRET is not set');
+    return k;
+};
+
 // Step 1 (logged in): check the file exists and hand back a 2-minute secure link the phone can open directly
 export const createAppDownloadLink = (req, res) => sendAppArtifact(req.user.id, req.params.kind, res, () => {
-    const token = jwt.sign({ uid: String(req.user.id), kind: req.params.kind, purpose: 'app-download' }, process.env.JWT_SECRET, { expiresIn: '2m' });
+    const token = jwt.sign({ uid: String(req.user.id), kind: req.params.kind, purpose: 'app-download' }, downloadLinkSecret(), { expiresIn: '2m' });
     res.json({ status: 'success', url: `/api/reseller/app-build/file?t=${token}` });
 });
 
 // Step 2 (public, token only): stream the file
 export const downloadAppArtifactByToken = (req, res) => {
     try {
-        const d = jwt.verify(String(req.query.t || ''), process.env.JWT_SECRET);
+        const d = jwt.verify(String(req.query.t || ''), downloadLinkSecret());
         if (d.purpose !== 'app-download') throw new Error('bad token');
         return sendAppArtifact(d.uid, d.kind, res);
     } catch (e) {
