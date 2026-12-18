@@ -33,7 +33,7 @@ const HEADLINES = [
   { title: 'Pay bills without', highlight: 'the stress.', sub: 'Electricity, cable TV, data and airtime from your phone, any time of the day or night.' },
   { title: 'Your trusted place for', highlight: 'data & airtime.', sub: 'Reliable service, fair prices and friendly support from {name}.' },
 ];
-const CTA_WORDS = ['Create Account', 'Get Started Free', 'Join {name}', 'Start Saving Today'];
+const CTA_WORDS = ['Create Account', 'Sign Up Now', 'Get Started', 'Register Free'];
 
 export const hashString = (s) => {
   let h = 5381;

@@ -341,6 +341,27 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
 
       {hero}
 
+      {/* QUICK SERVICES: what a visitor can buy, straight away */}
+      <section className="sf-quick" aria-label="Services">
+        <div className="sf-quick-inner">
+          <div className="sf-quick-grid">
+            {cfg.services.slice(0, 6).map((s2) => { const Icon = ICONS[s2.icon]; return (
+              <CTALink key={s2.id} to="/signup" previewMode={previewMode} className="sf-quick-tile">
+                <span className="sf-quick-ico"><Icon size={22} /></span>
+                <span className="sf-quick-name">{s2.title}</span>
+              </CTALink>
+            ); })}
+          </div>
+          <div className="sf-networks">
+            <span className="sf-networks-label">Works on all networks</span>
+            <span className="sf-net sf-net-mtn">MTN</span>
+            <span className="sf-net sf-net-airtel">Airtel</span>
+            <span className="sf-net sf-net-glo">Glo</span>
+            <span className="sf-net sf-net-9m">9mobile</span>
+          </div>
+        </div>
+      </section>
+
       {ORDER[layout].map((k) => sectionNodes[k] || null)}
 
       {/* FINAL CTA */}
@@ -352,6 +373,12 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
           {cfg.ctaText}
         </CTALink>
       </section>
+
+      {whatsapp && (
+        <a href={`https://wa.me/${whatsapp.replace('+', '')}`} target="_blank" rel="noopener noreferrer" className="sf-wa-float" aria-label="Chat on WhatsApp">
+          <MessageCircle size={26} />
+        </a>
+      )}
 
       {/* MOBILE ACTION BAR */}
       <div className="sf-mbar">
