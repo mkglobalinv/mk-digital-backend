@@ -1,3 +1,4 @@
+import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 import { performance } from "perf_hooks";
 import { calculateBulkDataPrices } from "../services/pricing/vtuPricing.js";
@@ -1838,10 +1839,9 @@ export const toggleManualService = async (req, res) => {
 // --- PREMIUM: authenticated download of the latest APK / AAB / Play Store documents ---
 const ARTIFACT_KINDS = { apk: '-release.apk', aab: '-release.aab' };
 
-export const downloadAppArtifact = async (req, res) => {
+const sendAppArtifact = async (userId, kind, res, onReady) => {
     try {
-        const kind = req.params.kind;
-        const user = await User.findById(req.user.id);
+        const user = await User.findById(userId);
         if (!user) return res.status(404).json({ message: "Account not found." });
         if (!canBuildApps(user)) {
             return res.status(403).json({ message: "Premium Feature Required", upgradeRequired: true });
@@ -1881,10 +1881,30 @@ export const downloadAppArtifact = async (req, res) => {
             return res.status(400).json({ message: "Unknown file type. Use apk, aab, docs or package." });
         }
         if (!fs.existsSync(file)) return res.status(404).json({ message: "File not found. Please rebuild your app." });
+        if (onReady) return onReady(file, downloadName);
         res.download(file, downloadName);
     } catch (err) {
         console.error("[DownloadAppArtifact Error]", err);
         res.status(500).json({ message: "Download failed." });
+    }
+};
+
+export const downloadAppArtifact = (req, res) => sendAppArtifact(req.user.id, req.params.kind, res);
+
+// Step 1 (logged in): check the file exists and hand back a 2-minute secure link the phone can open directly
+export const createAppDownloadLink = (req, res) => sendAppArtifact(req.user.id, req.params.kind, res, () => {
+    const token = jwt.sign({ uid: String(req.user.id), kind: req.params.kind, purpose: 'app-download' }, process.env.JWT_SECRET, { expiresIn: '2m' });
+    res.json({ status: 'success', url: `/api/reseller/app-build/file?t=${token}` });
+});
+
+// Step 2 (public, token only): stream the file
+export const downloadAppArtifactByToken = (req, res) => {
+    try {
+        const d = jwt.verify(String(req.query.t || ''), process.env.JWT_SECRET);
+        if (d.purpose !== 'app-download') throw new Error('bad token');
+        return sendAppArtifact(d.uid, d.kind, res);
+    } catch (e) {
+        return res.status(401).send('This download link has expired. Go back and press the download button again.');
     }
 };
 

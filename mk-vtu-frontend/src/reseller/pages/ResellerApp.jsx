@@ -256,15 +256,13 @@ const ResellerApp = ({ user, refreshUser }) => {
     const downloadArtifact = async (kind) => {
         setMsg({ type: '', text: '' });
         try {
-            const res = await API.get(`/api/reseller/app-build/download/${kind}`, { responseType: 'blob' });
-            const cd = res.headers?.['content-disposition'] || '';
-            const name = (cd.match(/filename="?([^";]+)"?/) || [])[1] || `app-${kind}`;
-            const url = window.URL.createObjectURL(res.data);
-            const a = document.createElement('a');
-            a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
-            window.URL.revokeObjectURL(url);
+            const res = await API.get(`/api/reseller/app-build/link/${kind}`);
+            const base = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+            window.location.href = `${base}${res.data.url}`;
         } catch (err) {
-            setMsg({ type: 'error', text: 'Download failed. Please rebuild your app and try again.' });
+            const text = err.response?.data?.message || 'Download failed. Please rebuild your app and try again.';
+            setMsg({ type: 'error', text });
+            window.alert(text);
         }
     };
 

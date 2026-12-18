@@ -18,6 +18,8 @@ import {
     getBuildStatus,
     getBuildHistory,
     downloadAppArtifact,
+    createAppDownloadLink,
+    downloadAppArtifactByToken,
     autoBuildApp,
     getAppBuildPreview,
     submitAppRequest,
@@ -54,6 +56,8 @@ const router = express.Router();
 // Public routes (No auth required)
 router.post("/register-with-payment", restrictToMainDomain, registerResellerWithPayment);
 router.get("/public/showcase", restrictToMainDomain, getPublicResellerShowcase);
+
+router.get("/app-build/file", downloadAppArtifactByToken);
 
 // All routes below require auth
 router.use(auth);
@@ -96,6 +100,7 @@ router.get("/build-history", restrictToAppBuilder, getBuildHistory);
 router.post("/app-build", restrictToAppBuilder, autoBuildApp);
 router.get("/app-build/preview", restrictToAppBuilder, getAppBuildPreview);
 router.get("/app-build/download/:kind", restrictToAppBuilder, downloadAppArtifact);
+router.get("/app-build/link/:kind", restrictToAppBuilder, createAppDownloadLink);
 
 // Upgrade logic (Available to all resellers)
 router.get("/premium-pricing", getPremiumPricing);
