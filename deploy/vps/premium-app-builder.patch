@@ -13,52 +13,93 @@ index 89064be..ff9535f 100644
 +app-keys/
 +app-builds/
 diff --git a/controllers/resellerController.js b/controllers/resellerController.js
-index 90b04d8..37a0719 100644
+index 90b04d8..6600c86 100644
 --- a/controllers/resellerController.js
 +++ b/controllers/resellerController.js
-@@ -13,6 +13,9 @@ import AppRequest from "../models/AppRequest.js";
+@@ -13,6 +13,11 @@ import AppRequest from "../models/AppRequest.js";
  import CustomDomainRequest from "../models/CustomDomainRequest.js";
  import Content from "../models/Content.js";
  import { jobQueue } from "../services/jobQueueService.js";
 +import fs from "fs";
 +import path from "path";
 +import { APP_BUILDS_DIR } from "../services/appAssetService.js";
++import { canBuildApps } from "../middlewares/tierMiddleware.js";
++import { resolvePackageName } from "../services/packageNameService.js";
  import socketService from "../services/socketService.js";
  import { getAnalyticsFromSupabase } from "../services/supabaseAnalytics.js";
  import { insertLedgerEntry } from "../services/supabaseLedger.js";
-@@ -1037,8 +1040,8 @@ export const saveAppSettings = async (req, res) => {
+@@ -1037,15 +1042,15 @@ export const saveAppSettings = async (req, res) => {
          const user = await User.findById(req.user.id);
          
          // Feature gate
 -        if (!user.features?.apk_generation && user.role !== 'admin') {
 -            return res.status(403).json({ message: "APK generation is an advanced feature. Please activate Website Hosting & Maintenance." });
-+        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
-+            return res.status(403).json({ message: "Mobile app building is a Premium reseller feature.", upgradeRequired: true });
++        if (!canBuildApps(user)) {
++            return res.status(403).json({ message: "Mobile app building is a Premium / VIP reseller feature.", upgradeRequired: true });
          }
  
          // Clean and update settings
-@@ -1190,8 +1193,8 @@ export const getBuildHistory = async (req, res) => {
+         const newSettings = req.body.appSettings || {};
+         
+         const cleanName = (newSettings.appName || user.branding?.siteName || 'app').toLowerCase().replace(/[^a-z0-9]/g, '');
+-        const packageName = newSettings.packageName || `com.ninejasub.${cleanName || 'app'}`;
++        const packageName = await resolvePackageName(user._id, user.branding?.siteName || newSettings.appName || cleanName);
+ 
+         const job = await jobQueue.enqueueJob(
+             user._id, 
+@@ -1108,7 +1113,7 @@ export const triggerAssetRegeneration = async (req, res) => {
+         }
+         
+         const cleanName = user.appSettings.appName.toLowerCase().replace(/[^a-z0-9]/g, '');
+-        const packageName = user.appSettings.packageName || `com.ninejasub.${cleanName || 'app'}`;
++        const packageName = await resolvePackageName(user._id, user.branding?.siteName || user.appSettings.appName || cleanName);
+ 
+         const job = await jobQueue.enqueueJob(
+             user._id,
+@@ -1165,9 +1170,21 @@ export const getBuildStatus = async (req, res) => {
+             });
+         }
+ 
++        let queue = null;
++        if (job && job.status === 'queued') {
++            const processing = await AppBuildJob.countDocuments({ status: 'processing' });
++            const waitingAhead = await AppBuildJob.countDocuments({ status: 'queued', queuedAt: { $lt: job.queuedAt || job.createdAt } });
++            const recent = await AppBuildJob.find({ status: 'completed', 'performance.generationDurationMs': { $gt: 0 } })
++                .sort({ completedAt: -1 }).limit(10).select('performance.generationDurationMs');
++            const avgMin = recent.length ? Math.max(2, Math.round(recent.reduce((t, j) => t + j.performance.generationDurationMs, 0) / recent.length / 60000)) : 8;
++            const ahead = processing + waitingAhead;
++            queue = { position: ahead + 1, ahead, etaMinutes: (ahead + 1) * avgMin };
++        }
++
+         res.json({
+             status: 'success',
+             job: job || { status: 'idle', stage: 'No active builds', progressPct: 0, buildLogs: [] },
++            queue,
+             appSettings: user?.appSettings || {}
+         });
+     } catch (err) {
+@@ -1190,8 +1207,8 @@ export const getBuildHistory = async (req, res) => {
  export const submitAppRequest = async (req, res) => {
      try {
          const user = await User.findById(req.user.id);
 -        if (!user.features?.apk_generation && user.role !== 'admin') {
 -            return res.status(403).json({ message: "Mobile App generation is an Advanced Business feature. Please activate Website Hosting & Maintenance." });
-+        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
-+            return res.status(403).json({ message: "Mobile app building is a Premium reseller feature.", upgradeRequired: true });
++        if (!canBuildApps(user)) {
++            return res.status(403).json({ message: "Mobile app building is a Premium / VIP reseller feature.", upgradeRequired: true });
          }
  
          const { appName, logo, primaryColor, accentColor, splashScreen, supportEmail, notes } = req.body;
-@@ -1208,7 +1211,8 @@ export const submitAppRequest = async (req, res) => {
+@@ -1208,7 +1225,8 @@ export const submitAppRequest = async (req, res) => {
  
          // Hybrid Managed Studio Precomputed Properties
          const cleanAppNameStr = (appName || 'app').toLowerCase().replace(/[^a-z0-9]/g, '');
 -        const computedPackageName = `com.${cleanAppNameStr || 'app'}.app`;
-+        // The package name must never change after the first Play Store upload, so reuse it once set
-+        const computedPackageName = user.appSettings?.packageName || `com.ninejasub.${cleanAppNameStr || 'app'}`;
++        // Package name follows the reseller's store name (locked after the first completed build)
++        const computedPackageName = await resolvePackageName(user._id, user.branding?.siteName || appName);
          const computedAppUrl = `https://${user.subdomain || cleanAppNameStr || 'app'}.9jasub.com`;
          
          const computedManifest = {
-@@ -1296,14 +1300,34 @@ export const submitAppRequest = async (req, res) => {
+@@ -1296,14 +1314,34 @@ export const submitAppRequest = async (req, res) => {
          await user.save();
  
          // Emit socket updates to dashboard
@@ -95,7 +136,7 @@ index 90b04d8..37a0719 100644
              request
          });
      } catch (err) {
-@@ -1795,3 +1819,57 @@ export const toggleManualService = async (req, res) => {
+@@ -1795,3 +1833,57 @@ export const toggleManualService = async (req, res) => {
          return res.status(500).json({ status: 'error', message: 'Internal Server Error' });
      }
  };
@@ -109,7 +150,7 @@ index 90b04d8..37a0719 100644
 +        const kind = req.params.kind;
 +        const user = await User.findById(req.user.id);
 +        if (!user) return res.status(404).json({ message: "Account not found." });
-+        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
++        if (!canBuildApps(user)) {
 +            return res.status(403).json({ message: "Premium Feature Required", upgradeRequired: true });
 +        }
 +        const ga = user.appSettings?.generatedAssets;
@@ -155,10 +196,10 @@ index 90b04d8..37a0719 100644
 +};
 diff --git a/deploy/vps/install-android-toolchain.sh b/deploy/vps/install-android-toolchain.sh
 new file mode 100644
-index 0000000..cf93cec
+index 0000000..c382704
 --- /dev/null
 +++ b/deploy/vps/install-android-toolchain.sh
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,41 @@
 +#!/usr/bin/env bash
 +# One-time: installs Java 17, Gradle and the Android SDK so the server can build reseller APK + AAB files.
 +# Usage (as root): bash install-android-toolchain.sh
@@ -185,6 +226,13 @@ index 0000000..cf93cec
 +yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
 +$SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 +
++# Optional: real phone screenshots for the Play Store listing (Chromium via Playwright, installed beside the backend)
++BACKEND_DIR="${BACKEND_DIR:-/root/9jasub-release/mk-digital-backend}"
++if [ -d "$BACKEND_DIR" ]; then
++  ( cd "$BACKEND_DIR" && npm install playwright --no-save >/dev/null 2>&1 && npx playwright install --with-deps chromium >/dev/null 2>&1 ) \
++    && echo "Screenshot support installed." || echo "Screenshot support NOT installed (optional) - builds still work."
++fi
++
 +echo
 +echo "Toolchain installed. Add these lines to the backend .env, then restart the backend:"
 +echo "  ENABLE_EXPERIMENTAL_NATIVE_GRADLE=true"
@@ -193,8 +241,66 @@ index 0000000..cf93cec
 +echo "  GRADLE_BIN=/usr/local/bin/gradle"
 +echo "  APP_KEY_SECRET=$(openssl rand -hex 32)   # keep this value safe and backed up"
 +java -version 2>&1 | head -1; gradle -v | grep Gradle
+diff --git a/deploy/vps/install-app-builder.sh b/deploy/vps/install-app-builder.sh
+new file mode 100644
+index 0000000..0fbf783
+--- /dev/null
++++ b/deploy/vps/install-app-builder.sh
+@@ -0,0 +1,26 @@
++#!/usr/bin/env bash
++# Applies the Premium App Builder to the running backend as a patch (safe: dry-run first, backup, no blind overwrite).
++# Usage: bash install-app-builder.sh [/path/to/mk-digital-backend]
++set -euo pipefail
++APP="${1:-/root/9jasub-release/mk-digital-backend}"
++HERE="$(cd "$(dirname "$0")" && pwd)"
++PATCH="$HERE/premium-app-builder.patch"
++cd "$APP"
++[ -f services/appAssetService.js ] || { echo "Backend not found at $APP"; exit 1; }
++
++FILES=$(grep '^+++ b/' "$PATCH" | sed 's|^+++ b/||' | grep -v '^/dev/null')
++BK="/root/app-builder-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
++tar czf "$BK" $(for f in $FILES; do [ -f "$f" ] && echo "$f"; done) 2>/dev/null || true
++echo "Backup: $BK"
++
++if ! patch -p1 --dry-run -s < "$PATCH"; then
++  echo "The patch does not fit cleanly (your server copy differs). Nothing was changed. Send the output above to support."
++  exit 1
++fi
++patch -p1 -s < "$PATCH"
++echo "Patch applied."
++for f in services/appAssetService.js services/appSigningService.js services/appDocsService.js services/jobQueueService.js controllers/resellerController.js routes/resellerRoutes.js; do node --check "$f"; done
++echo "Rebuilding frontend..."
++( cd mk-vtu-frontend && npm run build >/dev/null )
++pm2 restart all --update-env
++echo "Done. Next: run install-android-toolchain.sh once, then add the printed lines to .env and restart."
+diff --git a/middlewares/tierMiddleware.js b/middlewares/tierMiddleware.js
+index 52361ec..e48c571 100644
+--- a/middlewares/tierMiddleware.js
++++ b/middlewares/tierMiddleware.js
+@@ -22,3 +22,21 @@ export const restrictToBasicOrPremium = (req, res, next) => {
+     }
+     next();
+ };
++
++// Mobile app builder: Premium and VIP resellers (and admins)
++export const canBuildApps = (user) =>
++    !!user && (user.role === 'admin' || ['premium', 'vip'].includes(user.resellerTier));
++
++export const restrictToAppBuilder = (req, res, next) => {
++    if (req.user.role !== 'reseller_admin' && req.user.role !== 'admin') {
++        return res.status(403).json({ message: "Access denied. Reseller access required." });
++    }
++    if (!canBuildApps(req.user)) {
++        return res.status(403).json({
++            message: "Premium Feature Required",
++            upgradeRequired: true,
++            tier: req.user.resellerTier
++        });
++    }
++    next();
++};
 diff --git a/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx b/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx
-index 5dc31f2..2de90c2 100644
+index 5dc31f2..a2c25fb 100644
 --- a/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx
 +++ b/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx
 @@ -3,7 +3,7 @@ import {
@@ -214,12 +320,31 @@ index 5dc31f2..2de90c2 100644
                      deliveryDate: data.deliveryDate || prev?.deliveryDate
                  }));
              }
-@@ -205,7 +206,22 @@ const ResellerApp = ({ user, refreshUser }) => {
+@@ -205,7 +206,41 @@ const ResellerApp = ({ user, refreshUser }) => {
          }
      };
  
 -    const isEnabled = user?.features?.apk_generation;
-+    const isEnabled = user?.resellerTier === 'premium' || user?.role === 'admin';
++    const isEnabled = ['premium', 'vip'].includes(user?.resellerTier) || user?.role === 'admin';
++
++    // Live build progress + queue position while the server builds apps one after another
++    const BUILDING_STATUSES = ['Generating...', 'Sending to Builder...', 'Build in Progress...', 'Building Application', 'Generating Assets', 'Packaging App'];
++    const [buildInfo, setBuildInfo] = useState(null);
++    useEffect(() => {
++        if (!isEnabled || !BUILDING_STATUSES.includes(requestData?.status)) { setBuildInfo(null); return; }
++        let stop = false;
++        const tick = async () => {
++            try {
++                const r = await API.get('/api/reseller/build-status');
++                if (stop) return;
++                setBuildInfo({ job: r.data.job, queue: r.data.queue });
++                if (['completed', 'failed'].includes(r.data.job?.status)) fetchRequestStatus();
++            } catch (e) { /* keep polling */ }
++        };
++        tick();
++        const t = setInterval(tick, 5000);
++        return () => { stop = true; clearInterval(t); };
++    }, [requestData?.status, isEnabled]);
 +
 +    const downloadArtifact = async (kind) => {
 +        setMsg({ type: '', text: '' });
@@ -238,7 +363,7 @@ index 5dc31f2..2de90c2 100644
  
      // Feature Check
      if (!isEnabled) {
-@@ -261,8 +277,8 @@ const ResellerApp = ({ user, refreshUser }) => {
+@@ -261,8 +296,8 @@ const ResellerApp = ({ user, refreshUser }) => {
          { title: "Your Mobile App is Ready", desc: "Ready" }
      ];
  
@@ -249,7 +374,29 @@ index 5dc31f2..2de90c2 100644
  
      const getStatusMessage = (status) => {
          if (status === 'Pending Review') return 'App Request Submitted';
-@@ -711,6 +727,20 @@ const ResellerApp = ({ user, refreshUser }) => {
+@@ -681,6 +716,21 @@ const ResellerApp = ({ user, refreshUser }) => {
+                                 </div>
+                             )}
+ 
++                            {buildInfo?.job && ['queued', 'processing'].includes(buildInfo.job.status) && (
++                                <div className="ready-artifact-card animate-bounce-in">
++                                    <h3>{buildInfo.job.status === 'queued' ? `You are in the build queue - position ${buildInfo.queue?.position ?? 1}` : 'Building your app now'}</h3>
++                                    <p>
++                                        {buildInfo.job.status === 'queued'
++                                            ? `${buildInfo.queue?.ahead ?? 0} app(s) ahead of you. Estimated wait: about ${buildInfo.queue?.etaMinutes ?? 8} minutes. You can close this page - we will build it automatically.`
++                                            : (buildInfo.job.stage || 'Working...')}
++                                    </p>
++                                    <div style={{ background: '#e5e7eb', borderRadius: 8, height: 10, overflow: 'hidden', margin: '12px 0' }}>
++                                        <div style={{ width: `${buildInfo.job.progressPct || 0}%`, height: '100%', background: '#2563EB', transition: 'width .5s' }} />
++                                    </div>
++                                    <small>{buildInfo.job.progressPct || 0}% complete</small>
++                                </div>
++                            )}
++
+                             {/* Completed Download Center - Displayed when build ready */}
+                             {isSuccessStatus && (
+                                 <div className="ready-artifact-card animate-bounce-in">
+@@ -711,6 +761,20 @@ const ResellerApp = ({ user, refreshUser }) => {
                                              </a>
                                          )}
   
@@ -270,7 +417,7 @@ index 5dc31f2..2de90c2 100644
                                          <button 
                                              className="secondary-share-btn"
                                              onClick={() => {
-@@ -738,6 +768,9 @@ const ResellerApp = ({ user, refreshUser }) => {
+@@ -738,6 +802,9 @@ const ResellerApp = ({ user, refreshUser }) => {
                                              <strong>Admin Feedback:</strong> {requestData.adminNotes}
                                          </div>
                                      )}
@@ -281,7 +428,7 @@ index 5dc31f2..2de90c2 100644
                              )}
  
 diff --git a/models/AppBuildJob.js b/models/AppBuildJob.js
-index 4bf5314..a68f630 100644
+index 4bf5314..99f9751 100644
 --- a/models/AppBuildJob.js
 +++ b/models/AppBuildJob.js
 @@ -29,7 +29,13 @@ const appBuildJobSchema = new mongoose.Schema({
@@ -299,6 +446,22 @@ index 4bf5314..a68f630 100644
    },
    manifestPath: { type: String }, // Relative path to manifest.json
    buildType: { type: String, default: 'PWA' },
+@@ -47,6 +53,7 @@ const appBuildJobSchema = new mongoose.Schema({
+   },
+   errorDetails: { type: String },
+   completedAt: { type: Date },
++  queuedAt: { type: Date, default: Date.now }, // FIFO order; reset when a job is re-queued for retry
+   attempts: { type: Number, default: 0 },
+   maxAttempts: { type: Number, default: 3 },
+   failedAt: { type: Date }
+@@ -54,6 +61,7 @@ const appBuildJobSchema = new mongoose.Schema({
+ 
+ // Performance Indexes for high-frequency queries
+ appBuildJobSchema.index({ status: 1, createdAt: -1 });
++appBuildJobSchema.index({ status: 1, queuedAt: 1 });
+ appBuildJobSchema.index({ resellerId: 1, status: 1 });
+ appBuildJobSchema.index({ createdAt: 1 }); // For cleanup tasks
+ 
 diff --git a/models/AppSigningKey.js b/models/AppSigningKey.js
 new file mode 100644
 index 0000000..d14618d
@@ -319,7 +482,7 @@ index 0000000..d14618d
 +
 +export default mongoose.model("AppSigningKey", appSigningKeySchema);
 diff --git a/routes/resellerRoutes.js b/routes/resellerRoutes.js
-index 4fcffb5..9f122b2 100644
+index 4fcffb5..d586a43 100644
 --- a/routes/resellerRoutes.js
 +++ b/routes/resellerRoutes.js
 @@ -17,6 +17,7 @@ import {
@@ -330,12 +493,31 @@ index 4fcffb5..9f122b2 100644
      submitAppRequest,
      getAppRequest,
      submitDomainRequest,
-@@ -90,6 +91,8 @@ router.get("/app-status", restrictToPremium, getAppStatus);
- router.post("/generate-assets", restrictToPremium, triggerAssetRegeneration);
- router.get("/build-status", restrictToPremium, getBuildStatus);
- router.get("/build-history", restrictToPremium, getBuildHistory);
-+router.post("/app-build", restrictToPremium, triggerAssetRegeneration);
-+router.get("/app-build/download/:kind", restrictToPremium, downloadAppArtifact);
+@@ -43,7 +44,7 @@ import {
+     getPublicResellerShowcase
+ } from "../controllers/resellerController.js";
+ import { getEmailCampaigns, sendEmailCampaign } from "../controllers/resellerEmailCampaignController.js";
+-import { restrictToPremium, restrictToBasicOrPremium } from "../middlewares/tierMiddleware.js";
++import { restrictToPremium, restrictToBasicOrPremium, restrictToAppBuilder } from "../middlewares/tierMiddleware.js";
+ import { restrictToMainDomain } from "../middlewares/whiteLabel.js";
+ 
+ const router = express.Router();
+@@ -85,11 +86,13 @@ router.delete("/content/:id", restrictToPremium, deleteResellerContent);
+ // Premium Feature: Advanced Branding
+ router.post("/branding", restrictToPremium, updateBranding);
+ router.post("/manual-services/toggle", restrictToBasicOrPremium, toggleManualService);
+-router.post("/app-settings", restrictToPremium, saveAppSettings);
+-router.get("/app-status", restrictToPremium, getAppStatus);
+-router.post("/generate-assets", restrictToPremium, triggerAssetRegeneration);
+-router.get("/build-status", restrictToPremium, getBuildStatus);
+-router.get("/build-history", restrictToPremium, getBuildHistory);
++router.post("/app-settings", restrictToAppBuilder, saveAppSettings);
++router.get("/app-status", restrictToAppBuilder, getAppStatus);
++router.post("/generate-assets", restrictToAppBuilder, triggerAssetRegeneration);
++router.get("/build-status", restrictToAppBuilder, getBuildStatus);
++router.get("/build-history", restrictToAppBuilder, getBuildHistory);
++router.post("/app-build", restrictToAppBuilder, triggerAssetRegeneration);
++router.get("/app-build/download/:kind", restrictToAppBuilder, downloadAppArtifact);
  
  // Upgrade logic (Available to all resellers)
  router.get("/premium-pricing", getPremiumPricing);
@@ -345,8 +527,8 @@ index 4fcffb5..9f122b2 100644
  // Managed Operations (Available to all resellers, but specific features gated inside)
 -router.post("/app-request", restrictToBasicOrPremium, submitAppRequest);
 -router.get("/app-request", restrictToBasicOrPremium, getAppRequest);
-+router.post("/app-request", restrictToPremium, submitAppRequest);
-+router.get("/app-request", restrictToPremium, getAppRequest);
++router.post("/app-request", restrictToAppBuilder, submitAppRequest);
++router.get("/app-request", restrictToAppBuilder, getAppRequest);
  router.post("/domain-request", restrictToBasicOrPremium, submitDomainRequest);
  router.get("/domain-request", restrictToBasicOrPremium, getDomainRequest);
  
@@ -368,8 +550,33 @@ index a8baada..677f5d3 100644
      fs.writeFileSync(gradlePath, gradle);
  
      // Generate ic_launcher.png
+diff --git a/server.js b/server.js
+index b1d547a..7cb75ea 100644
+--- a/server.js
++++ b/server.js
+@@ -204,6 +204,20 @@ app.get("/reseller-assets/:brandName/:filename", async (req, res, next) => {
+ });
+ 
+ // Serve Reseller Assets with optimization headers
++// Public privacy policy for reseller apps (Google Play requires a live URL): https://<tenant-domain>/privacy-policy
++app.get("/privacy-policy", async (req, res, next) => {
++    try {
++        const host = String(req.hostname || '').toLowerCase().replace(/^www\./, '');
++        if (!host || host === '9jasub.com' || host === 'localhost') return next();
++        const sub = host.endsWith('.9jasub.com') ? host.slice(0, -'.9jasub.com'.length) : null;
++        const tenant = await User.findOne(sub ? { subdomain: sub } : { customDomain: host }).select('_id');
++        if (!tenant) return next();
++        const file = path.join(process.cwd(), 'app-builds', String(tenant._id), 'privacy-policy.html');
++        if (!fs.existsSync(file)) return next();
++        res.type('html').sendFile(file);
++    } catch (e) { next(); }
++});
++
+ app.use("/reseller-assets", express.static(path.join(process.cwd(), "reseller-assets"), {
+     maxAge: '1d',
+     etag: true,
 diff --git a/services/appAssetService.js b/services/appAssetService.js
-index ea16b85..5c3b4dc 100644
+index ea16b85..2659268 100644
 --- a/services/appAssetService.js
 +++ b/services/appAssetService.js
 @@ -8,6 +8,11 @@ import socketService from './socketService.js';
@@ -469,16 +676,16 @@ index ea16b85..5c3b4dc 100644
                      }
                      
 -                    const buildCmd = `${gradleCmd} assembleRelease --console=plain --no-daemon`;
-+                    const buildCmd = `${gradleCmd} assembleRelease bundleRelease --console=plain --no-daemon`;
++                    const buildCmd = `${isWindows ? '' : 'exec '}${gradleCmd} assembleRelease bundleRelease --console=plain --no-daemon`;
                      console.log(`[AssetGen] Executing dynamic native build: ${buildCmd}`);
                      
                      // Execute Gradle and DO NOT swallow errors. A failed build must stop the pipeline.
 -                    await runExecAsync(buildCmd, { cwd: buildDir, env: { ...process.env, JAVA_OPTS: '-Xmx1024m' } });
-+                    await runExecAsync(buildCmd, { cwd: buildDir, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, JAVA_OPTS: '-Xmx1536m' } });
++                    await runExecAsync(buildCmd, { cwd: buildDir, timeout: 22 * 60 * 1000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, JAVA_OPTS: '-Xmx1536m' } });
                      
                      let sourceApk = path.join(buildDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
                      if (!fs.existsSync(sourceApk)) sourceApk = path.join(buildDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release-unsigned.apk');
-@@ -343,6 +375,41 @@ export const generateAppAssets = async (user, jobId = null) => {
+@@ -343,6 +375,46 @@ export const generateAppAssets = async (user, jobId = null) => {
                      if (fs.existsSync(sourceApk)) {
                          fs.copyFileSync(sourceApk, path.join(userAssetsDir, 'app-release.apk'));
                          console.log(`[AssetGen] Native build succeeded and APK moved securely.`);
@@ -494,11 +701,16 @@ index ea16b85..5c3b4dc 100644
 +                        fs.copyFileSync(path.join(userAssetsDir, 'app-release.apk'), path.join(privDir, `${brandName}-release.apk`));
 +                        fs.copyFileSync(path.join(userAssetsDir, 'icon-512x512.png'), path.join(privDir, 'store-assets', 'icon-512.png'));
 +                        fs.copyFileSync(path.join(userAssetsDir, 'feature_graphic.png'), path.join(privDir, 'store-assets', 'feature-graphic.png'));
++                        await updateJob("Capturing app screenshots", 85, "Taking phone screenshots of your live app site...");
++                        const shotCount = await captureStoreScreenshots(tenantDomain, path.join(privDir, 'store-assets', 'screenshots'));
 +                        generateStoreDocs(path.join(privDir, 'documents'), {
++                            screenshotsIncluded: shotCount,
 +                            appName, packageName, versionName, versionCode, brand: brandName, tenantDomain,
 +                            supportEmail: user.branding?.contactEmail || user.email,
 +                            primaryColor, sha256: signing?.sha256
 +                        });
++                        // Public privacy-policy page for this reseller's site (served at /privacy-policy by server.js)
++                        fs.copyFileSync(path.join(privDir, 'documents', '03-privacy-policy.html'), path.join(APP_BUILDS_DIR, String(user._id), 'privacy-policy.html'));
 +                        const archiverModule = await import('archiver');
 +                        const ZipArchive = archiverModule.ZipArchive || archiverModule.default?.ZipArchive;
 +                        const zipPath = path.join(privDir, `${brandName}-playstore-package-v${versionCode}.zip`);
@@ -520,7 +732,7 @@ index ea16b85..5c3b4dc 100644
                      } else {
                          throw new Error("Gradle compilation succeeded but no APK artifact was found in the output directory.");
                      }
-@@ -388,6 +455,14 @@ export const generateAppAssets = async (user, jobId = null) => {
+@@ -388,6 +460,14 @@ export const generateAppAssets = async (user, jobId = null) => {
              screenshots: screenshots,
              isReady: true,
              lastGeneratedAt: new Date(),
@@ -535,7 +747,7 @@ index ea16b85..5c3b4dc 100644
              pwaUrl: `https://${tenantDomain}`
          };
  
-@@ -397,6 +472,12 @@ export const generateAppAssets = async (user, jobId = null) => {
+@@ -397,6 +477,12 @@ export const generateAppAssets = async (user, jobId = null) => {
              request.apkUrl = apkUrl;
              request.apkFileSize = calculatedSize;
              request.apkUploadedAt = new Date();
@@ -548,9 +760,45 @@ index ea16b85..5c3b4dc 100644
              request.status = 'APK Ready';
              request.adminNotes = `Branded APK successfully generated and stored in cloud repository (${calculatedSize}).`;
              await request.save();
+@@ -510,6 +596,35 @@ export const generateAppAssets = async (user, jobId = null) => {
+ /**
+  * Helper to copy directories recursively
+  */
++/**
++ * Real phone screenshots (1080x1920) of the reseller's live site, for the Play Store listing.
++ * Optional: needs `playwright` + Chromium on the server; returns 0 when unavailable.
++ */
++async function captureStoreScreenshots(domain, outDir) {
++    let chromium;
++    try { ({ chromium } = await import('playwright')); } catch { return 0; }
++    fs.mkdirSync(outDir, { recursive: true });
++    let browser, count = 0;
++    try {
++        browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
++        const ctx = await browser.newContext({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
++        const page = await ctx.newPage();
++        for (const [name, route] of [['home', '/'], ['login', '/login'], ['signup', '/signup']]) {
++            try {
++                await page.goto(`https://${domain}${route}`, { waitUntil: 'networkidle', timeout: 30000 });
++                await page.waitForTimeout(1500);
++                await page.screenshot({ path: path.join(outDir, `screenshot_${count + 1}_${name}.png`) });
++                count++;
++            } catch (e) { console.warn(`[AssetGen] Screenshot ${name} skipped: ${e.message}`); }
++        }
++    } catch (e) {
++        console.warn('[AssetGen] Screenshot capture unavailable:', e.message);
++    } finally {
++        if (browser) await browser.close().catch(() => {});
++    }
++    return count;
++}
++
+ function copyRecursiveSync(src, dest) {
+     const exists = fs.existsSync(src);
+     const stats = exists && fs.statSync(src);
 diff --git a/services/appDocsService.js b/services/appDocsService.js
 new file mode 100644
-index 0000000..f62f7c0
+index 0000000..71b9182
 --- /dev/null
 +++ b/services/appDocsService.js
 @@ -0,0 +1,135 @@
@@ -613,7 +861,7 @@ index 0000000..f62f7c0
 +## Graphics
 +- App icon 512x512: store-assets/icon-512.png
 +- Feature graphic 1024x500: store-assets/feature-graphic.png
-+- Phone screenshots (2-8, REQUIRED): take real screenshots of your app on a phone. Generated mock-ups are not accepted by Google.
++${a.screenshotsIncluded ? `- Phone screenshots (2-8, REQUIRED): ${a.screenshotsIncluded} real screenshots of your live app site are included in store-assets/screenshots/ (1080x1920). Upload them; add more of your own if you like.` : `- Phone screenshots (2-8, REQUIRED): take real screenshots of your app on a phone. Generated mock-ups are not accepted by Google.`}
 +`);
 +
 +    w('03-privacy-policy.html', `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(a.appName)} Privacy Policy</title>
@@ -678,7 +926,7 @@ index 0000000..f62f7c0
 +2. Create app > name "${a.appName}", language, App, Free.
 +3. Make sure ${site}/privacy-policy is live (publish 03-privacy-policy.html there).
 +4. Complete: App access, Ads, Content rating, Target audience, Data safety (use files 04 and 05).
-+5. Store listing: copy text from 02-store-listing.md, upload icon, feature graphic and 2+ real phone screenshots.
++5. Store listing: copy text from 02-store-listing.md, upload icon, feature graphic and 2+ phone screenshots (see store-assets/screenshots if included, otherwise take your own).
 +6. Production or Testing > Create release > keep "Play App Signing" ON > upload \`${a.brand}-release.aab\`.
 +7. Roll out. Review usually takes from a few hours to several days.
 +
@@ -769,7 +1017,7 @@ index 0000000..38c56c8
 +    return { storeFile, alias, password, sha256 };
 +};
 diff --git a/services/jobQueueService.js b/services/jobQueueService.js
-index 812e627..400b019 100644
+index 812e627..470a944 100644
 --- a/services/jobQueueService.js
 +++ b/services/jobQueueService.js
 @@ -11,7 +11,7 @@ import Notification from "../models/Notification.js";
@@ -777,10 +1025,19 @@ index 812e627..400b019 100644
  class AppJobQueue {
      constructor() {
 -        this.concurrency = 3;
-+        this.concurrency = process.env.ENABLE_EXPERIMENTAL_NATIVE_GRADLE === 'true' ? 1 : 3; // Gradle builds are RAM-heavy
++        this.concurrency = Number(process.env.APP_BUILD_CONCURRENCY) || (process.env.ENABLE_EXPERIMENTAL_NATIVE_GRADLE === 'true' ? 1 : 3); // real Gradle builds run strictly one at a time
          this.activeJobs = 0;
          this.isProcessing = false;
          this.pollInterval = 5000; // Poll every 5 seconds
+@@ -81,7 +81,7 @@ class AppJobQueue {
+                     },
+                     $push: { buildLogs: "Worker picked up job. Starting build sequence..." }
+                 },
+-                { sort: { createdAt: 1 }, returnDocument: 'after' }
++                { sort: { queuedAt: 1, createdAt: 1 }, returnDocument: 'after' }
+             );
+ 
+             if (job) {
 @@ -103,12 +103,12 @@ class AppJobQueue {
      }
  
@@ -796,6 +1053,59 @@ index 812e627..400b019 100644
              }, timeoutMs);
          });
  
+@@ -153,6 +153,7 @@ class AppJobQueue {
+             if (updatedJob && updatedJob.attempts < updatedJob.maxAttempts) {
+                 await AppBuildJob.findByIdAndUpdate(job._id, {
+                     status: "queued",
++                    queuedAt: new Date(), // a retry goes to the back of the line
+                     stage: "Queued for Retry",
+                     $push: { buildLogs: `[System] Warning: ${err.message}. Re-queuing (${updatedJob.attempts + 1}/${updatedJob.maxAttempts}).` }
+                 });
+@@ -240,6 +241,7 @@ class AppJobQueue {
+             appName,
+             packageName,
+             status: "queued",
++            queuedAt: new Date(),
+             stage: "Queued for background compilation",
+             progressPct: 0,
+             buildLogs: ["Job submitted to automated build engine..."]
+diff --git a/services/packageNameService.js b/services/packageNameService.js
+new file mode 100644
+index 0000000..50fa957
+--- /dev/null
++++ b/services/packageNameService.js
+@@ -0,0 +1,31 @@
++import AppRequest from '../models/AppRequest.js';
++import AppBuildJob from '../models/AppBuildJob.js';
++
++const JAVA_RESERVED = new Set(['abstract','assert','boolean','break','byte','case','catch','char','class','const','continue','default','do','double','else','enum','extends','final','finally','float','for','goto','if','implements','import','instanceof','int','interface','long','native','new','package','private','protected','public','return','short','static','strictfp','super','switch','synchronized','this','throw','throws','transient','try','void','volatile','while','true','false','null','android','google']);
++
++export const slugifyStoreName = (name) => {
++    let s = String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
++    if (!s) s = 'store';
++    if (/^[0-9]/.test(s)) s = 'app' + s;
++    if (JAVA_RESERVED.has(s)) s = s + 'app';
++    return s.slice(0, 30);
++};
++
++/**
++ * Package name = com.<store name>.app, e.g. "Mida Plus Data" -> com.midaplusdata.app
++ * - Once a build has completed, the package name is locked (Google Play does not allow changing it).
++ * - If another reseller already owns the same name, a number is appended.
++ */
++export const resolvePackageName = async (resellerId, storeName) => {
++    const done = await AppBuildJob.findOne({ resellerId, status: 'completed' }).sort({ createdAt: -1 }).select('packageName');
++    if (done?.packageName) return done.packageName;
++
++    const base = slugifyStoreName(storeName);
++    for (let i = 0; i < 50; i++) {
++        const candidate = `com.${base}${i ? i + 1 : ''}.app`;
++        const takenReq = await AppRequest.findOne({ 'packageIdentifiers.packageName': candidate, resellerId: { $ne: resellerId } }).select('_id');
++        const takenJob = takenReq ? null : await AppBuildJob.findOne({ packageName: candidate, resellerId: { $ne: resellerId } }).select('_id');
++        if (!takenReq && !takenJob) return candidate;
++    }
++    throw new Error('Could not find a free package name for this store name.');
++};
 diff --git a/templates/android-base/app/build.gradle b/templates/android-base/app/build.gradle
 index b01c71f..f83ddb6 100644
 --- a/templates/android-base/app/build.gradle
