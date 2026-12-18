@@ -18,6 +18,8 @@ import {
     getBuildStatus,
     getBuildHistory,
     downloadAppArtifact,
+    autoBuildApp,
+    getAppBuildPreview,
     submitAppRequest,
     getAppRequest,
     submitDomainRequest,
@@ -91,7 +93,8 @@ router.get("/app-status", restrictToAppBuilder, getAppStatus);
 router.post("/generate-assets", restrictToAppBuilder, triggerAssetRegeneration);
 router.get("/build-status", restrictToAppBuilder, getBuildStatus);
 router.get("/build-history", restrictToAppBuilder, getBuildHistory);
-router.post("/app-build", restrictToAppBuilder, triggerAssetRegeneration);
+router.post("/app-build", restrictToAppBuilder, autoBuildApp);
+router.get("/app-build/preview", restrictToAppBuilder, getAppBuildPreview);
 router.get("/app-build/download/:kind", restrictToAppBuilder, downloadAppArtifact);
 
 // Upgrade logic (Available to all resellers)

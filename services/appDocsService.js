@@ -24,7 +24,7 @@ export const generateStoreDocs = (outDir, a) => {
 | Version name | ${a.versionName} |
 | Version code | ${a.versionCode} (must be higher on every Play Store upload) |
 | Min Android version | 7.0 (API 24) |
-| Target Android version | 14 (API 34) |
+| Target Android version | Android 16 (API 36) |
 | Website loaded in app | ${site} |
 | Support email | ${a.supportEmail} |
 | Generated on | ${today} |

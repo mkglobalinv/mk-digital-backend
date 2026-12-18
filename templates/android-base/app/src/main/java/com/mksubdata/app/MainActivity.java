@@ -1,16 +1,29 @@
 package com.mksubdata.app;
 
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.activity.EdgeToEdge;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewFeature;
 import android.content.pm.PackageInfo;
@@ -21,9 +34,21 @@ import java.util.concurrent.Executor;
 public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private static final String TAG = "AppLaunchLog";
+    private ValueCallback<Uri[]> filePathCallback;
+
+    // File upload support for the website (e.g. KYC / receipt uploads)
+    private final ActivityResultLauncher<Intent> fileChooserLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                if (filePathCallback == null) return;
+                Uri[] uris = WebChromeClient.FileChooserParams.parseResult(result.getResultCode(), result.getData());
+                filePathCallback.onReceiveValue(uris);
+                filePathCallback = null;
+            });
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        EdgeToEdge.enable(this);
         super.onCreate(savedInstanceState);
 
         try {
@@ -48,6 +73,24 @@ public class MainActivity extends AppCompatActivity {
 
             webView = new WebView(this);
             setContentView(webView);
+            webView.setBackgroundColor(Color.TRANSPARENT);
+            // Android 15+ draws apps edge-to-edge: keep the website clear of the status bar, navigation bar, cutout and keyboard
+            ViewCompat.setOnApplyWindowInsetsListener(webView, (v, insets) -> {
+                Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsetsCompat.CONSUMED;
+            });
+            getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                @Override
+                public void handleOnBackPressed() {
+                    if (webView != null && webView.canGoBack()) {
+                        webView.goBack();
+                    } else {
+                        setEnabled(false);
+                        getOnBackPressedDispatcher().onBackPressed();
+                    }
+                }
+            });
 
             WebSettings webSettings = webView.getSettings();
             webSettings.setJavaScriptEnabled(true);
@@ -77,7 +120,35 @@ public class MainActivity extends AppCompatActivity {
             }
 
             // Minimal splash fallback or webview connection handlers
+            webView.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                    if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                    filePathCallback = callback;
+                    try {
+                        fileChooserLauncher.launch(params.createIntent());
+                    } catch (Exception e) {
+                        filePathCallback = null;
+                        return false;
+                    }
+                    return true;
+                }
+            });
+
             webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    Uri uri = request.getUrl();
+                    String scheme = uri.getScheme();
+                    if ("http".equals(scheme) || "https".equals(scheme)) return false;
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, uri)); // tel:, mailto:, whatsapp:, etc.
+                    } catch (Exception e) {
+                        Log.w(TAG, "No app to open " + uri);
+                    }
+                    return true;
+                }
+
                 @Override
                 public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
                     Log.e(TAG, "WebView load failure: " + description + " for URL: " + failingUrl);
@@ -92,19 +163,6 @@ public class MainActivity extends AppCompatActivity {
             webView.loadUrl(appUrl);
         } catch (Exception e) {
             Log.e(TAG, "Critical error caught during startup UI construction: " + e.getMessage(), e);
-        }
-    }
-
-    @Override
-    public void onBackPressed() {
-        try {
-            if (webView != null && webView.canGoBack()) {
-                webView.goBack();
-            } else {
-                super.onBackPressed();
-            }
-        } catch (Exception e) {
-            super.onBackPressed();
         }
     }
 

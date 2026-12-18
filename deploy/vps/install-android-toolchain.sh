@@ -3,7 +3,7 @@
 # Usage (as root): bash install-android-toolchain.sh
 set -euo pipefail
 SDK=/opt/android-sdk
-GRADLE_VER=8.5
+GRADLE_VER=8.11.1
 CMDLINE_ZIP=commandlinetools-linux-11076708_latest.zip
 
 apt-get update -y
@@ -22,7 +22,7 @@ if [ ! -x $SDK/cmdline-tools/latest/bin/sdkmanager ]; then
 fi
 export ANDROID_HOME=$SDK
 yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
-$SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+$SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
 # Optional: real phone screenshots for the Play Store listing (Chromium via Playwright, installed beside the backend)
 BACKEND_DIR="${BACKEND_DIR:-/root/9jasub-release/mk-digital-backend}"
@@ -35,7 +35,7 @@ echo
 echo "Toolchain installed. Add these lines to the backend .env, then restart the backend:"
 echo "  ENABLE_EXPERIMENTAL_NATIVE_GRADLE=true"
 echo "  ANDROID_HOME=$SDK"
-echo "  ANDROID_BUILD_TOOLS=34.0.0"
+echo "  ANDROID_BUILD_TOOLS=36.0.0"
 echo "  GRADLE_BIN=/usr/local/bin/gradle"
 echo "  APP_KEY_SECRET=$(openssl rand -hex 32)   # keep this value safe and backed up"
 java -version 2>&1 | head -1; gradle -v | grep Gradle

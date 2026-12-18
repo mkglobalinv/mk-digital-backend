@@ -219,7 +219,13 @@ const userSchema = new mongoose.Schema({
         featureGraphicUrl: String,
         screenshots: [String],
         isReady: { type: Boolean, default: false },
-        lastGeneratedAt: Date
+        lastGeneratedAt: Date,
+        aabUrl: String,
+        docsUrl: String,
+        packageZipUrl: String,
+        aabFileSize: String,
+        versionCode: Number,
+        versionName: String
       },
       playStoreMetadata: {
         shortDescription: String,
@@ -228,6 +234,10 @@ const userSchema = new mongoose.Schema({
         privacyPolicyUrl: String,
         websiteUrl: String
       },
+      tagline: String,
+      lastBuildJob: { type: mongoose.Schema.Types.ObjectId, ref: 'AppBuildJob' },
+      managedStatus: String,
+      updatedAt: Date,
       oneSignalAppId: String,
       googleJson: String, // Stringified JSON for Firebase
       appleAuth: String

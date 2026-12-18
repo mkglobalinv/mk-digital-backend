@@ -1887,3 +1887,91 @@ export const downloadAppArtifact = async (req, res) => {
         res.status(500).json({ message: "Download failed." });
     }
 };
+
+
+// --- PREMIUM/VIP: one-click app. Everything comes from the store profile the reseller already has. ---
+const storeAppProfile = async (user, overrides = {}) => {
+    const appName = String(overrides.appName || user.branding?.siteName || '').trim();
+    const logo = overrides.logo || user.appSettings?.appLogo || user.branding?.logo || null;
+    const primaryColor = overrides.primaryColor || user.appSettings?.appColors?.primary || user.branding?.primaryColor || '#2563eb';
+    const packageName = appName ? await resolvePackageName(user._id, user.branding?.siteName || appName) : null;
+    const tenantDomain = user.customDomain || (user.subdomain ? `${user.subdomain}.9jasub.com` : null);
+    return {
+        appName, logo, primaryColor, packageName, tenantDomain,
+        supportEmail: user.branding?.contactEmail || user.email,
+        whatsapp: user.branding?.whatsappNumber || user.onboardingData?.whatsapp || '',
+        hasLogo: !!logo,
+        ready: !!appName && !!tenantDomain
+    };
+};
+
+export const getAppBuildPreview = async (req, res) => {
+    try {
+        const user = await User.findById(req.user.id);
+        if (!canBuildApps(user)) return res.status(403).json({ message: "Premium Feature Required", upgradeRequired: true });
+        const p = await storeAppProfile(user);
+        // never send the (possibly huge) logo data back; the UI already has it in the store branding
+        res.json({ status: 'success', profile: { ...p, logo: p.logo && p.logo.startsWith('data:') ? 'data' : p.logo } });
+    } catch (err) {
+        res.status(500).json({ message: "Could not read your store profile." });
+    }
+};
+
+export const autoBuildApp = async (req, res) => {
+    try {
+        const user = await User.findById(req.user.id);
+        if (!canBuildApps(user)) {
+            return res.status(403).json({ message: "Mobile app building is a Premium / VIP reseller feature.", upgradeRequired: true });
+        }
+        const p = await storeAppProfile(user, req.body || {});
+        if (!p.appName) {
+            return res.status(400).json({ message: "Please set your store name first (Branding settings), then press Generate again." });
+        }
+        if (!p.tenantDomain) {
+            return res.status(400).json({ message: "Your store website address is not ready yet. Please claim your store address first." });
+        }
+
+        user.appSettings = {
+            ...(user.appSettings || {}),
+            appName: p.appName,
+            appLogo: p.logo || undefined,
+            appColors: { primary: p.primaryColor, secondary: user.branding?.secondaryColor || p.primaryColor, accent: '#f59e0b' },
+            packageName: p.packageName,
+            updatedAt: new Date()
+        };
+
+        const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const recent = await AppBuildJob.countDocuments({ resellerId: user._id, createdAt: { $gte: dayAgo } });
+        if (recent >= 10) return res.status(429).json({ message: "Build limit reached for today. Please try again tomorrow." });
+
+        const job = await jobQueue.enqueueJob(user._id, p.appName, p.packageName);
+        user.appSettings.lastBuildJob = job._id;
+        user.appSettings.managedStatus = 'Generating...';
+        user.markModified('appSettings');
+        await user.save();
+
+        const meta = { targetSdk: 36, compileSdk: 36, generatedEngine: 'Automatic Store App Builder' };
+        let request = await AppRequest.findOne({ resellerId: user._id });
+        const fields = {
+            appName: p.appName, logo: p.logo || undefined, primaryColor: p.primaryColor,
+            supportEmail: p.supportEmail, resellerPhone: p.whatsapp,
+            resellerAppUrl: `https://${p.tenantDomain}`,
+            packageIdentifiers: { packageName: p.packageName, bundleId: p.packageName },
+            packageMetadata: meta,
+            status: 'Generating...', adminNotes: 'Automatic build queued.'
+        };
+        if (request) { Object.assign(request, fields); await request.save(); }
+        else { request = await AppRequest.create({ resellerId: user._id, ...fields }); }
+
+        socketService.emitAppBuildStatus(user._id, { status: 'Generating...', appName: p.appName });
+        res.json({
+            status: 'success',
+            message: 'Your app is in the build queue. It builds automatically and usually takes a few minutes.',
+            jobId: job._id,
+            profile: { appName: p.appName, packageName: p.packageName, primaryColor: p.primaryColor, hasLogo: p.hasLogo }
+        });
+    } catch (err) {
+        console.error("[AutoBuildApp Error]", err);
+        res.status(500).json({ message: "Could not start your app build: " + err.message });
+    }
+};

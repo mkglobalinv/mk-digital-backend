@@ -195,7 +195,7 @@ const ResellerApp = ({ user, refreshUser }) => {
         setLoading(true);
         setMsg({ type: '', text: '' });
         try {
-            const res = await API.post('/api/reseller/generate-assets');
+            const res = await API.post('/api/reseller/app-build');
             setMsg({ type: 'success', text: 'Build pipeline retriggered successfully!' });
             await fetchRequestStatus();
         } catch (err) {
@@ -226,6 +226,28 @@ const ResellerApp = ({ user, refreshUser }) => {
         const t = setInterval(tick, 5000);
         return () => { stop = true; clearInterval(t); };
     }, [requestData?.status, isEnabled]);
+
+    // One-click app: everything is taken from the store profile
+    const [autoProfile, setAutoProfile] = useState(null);
+    const [autoStarting, setAutoStarting] = useState(false);
+    useEffect(() => {
+        if (!isEnabled || requestData) return;
+        API.get('/api/reseller/app-build/preview').then(r => setAutoProfile(r.data.profile)).catch(() => {});
+    }, [isEnabled, requestData]);
+
+    const startAutoBuild = async () => {
+        setAutoStarting(true);
+        setMsg({ type: '', text: '' });
+        try {
+            const res = await API.post('/api/reseller/app-build');
+            setMsg({ type: 'success', text: res.data.message || 'Your app is in the build queue.' });
+            await fetchRequestStatus();
+        } catch (err) {
+            setMsg({ type: 'error', text: err.response?.data?.message || 'Could not start the build.' });
+        } finally {
+            setAutoStarting(false);
+        }
+    };
 
     const downloadArtifact = async (kind) => {
         setMsg({ type: '', text: '' });
@@ -333,20 +355,37 @@ const ResellerApp = ({ user, refreshUser }) => {
                             <Smartphone size={72} className="phone-floating-icon" />
                         </div>
                     </div>
-                    <h2>Launch Your Custom Branded App</h2>
+                    <h2>Your App, Built Automatically</h2>
                     <p className="empty-state-desc">
-                        Give your business the premier mobile presence it deserves. Upload your logo, select your signature brand colors, and let our dedicated fintech publishing team compile your professional application seamlessly.
+                        We use your store name, logo and colors to build your Android app and everything Google Play needs: the app file, icons, screenshots, descriptions and privacy policy. Nothing to upload.
                     </p>
-                    
-                    <div className="simple-steps-row">
-                        <div className="step-badge"><span>1</span> Enter Brand Info</div>
-                        <div className="step-badge"><span>2</span> Pick Live Colors</div>
-                        <div className="step-badge"><span>3</span> We Handle Rest</div>
-                    </div>
 
-                    <button className="launch-studio-btn" onClick={() => setIsStudioMode(true)}>
-                        Click Build App <ArrowRight size={20} />
+                    {autoProfile && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 16, background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 16, padding: 16, margin: '16px auto', maxWidth: 440, textAlign: 'left' }}>
+                            <div style={{ width: 64, height: 64, borderRadius: 16, background: autoProfile.primaryColor, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flex: 'none' }}>
+                                {user?.branding?.logo
+                                    ? <img src={user.branding.logo} alt="" style={{ maxWidth: '80%', maxHeight: '80%', objectFit: 'contain' }} />
+                                    : <span style={{ color: '#fff', fontWeight: 800, fontSize: 24 }}>{(autoProfile.appName || 'A').slice(0, 2).toUpperCase()}</span>}
+                            </div>
+                            <div style={{ minWidth: 0 }}>
+                                <div style={{ fontWeight: 800, fontSize: 18 }}>{autoProfile.appName || 'Store name not set'}</div>
+                                <div style={{ fontSize: 13, color: '#64748b', wordBreak: 'break-all' }}>{autoProfile.packageName || 'Set your store name in Branding first'}</div>
+                                {!autoProfile.hasLogo && <div style={{ fontSize: 12, color: '#b45309' }}>No logo yet - we will create one from your store name. Add a logo in Branding for a better icon.</div>}
+                            </div>
+                        </div>
+                    )}
+
+                    <button className="launch-studio-btn" onClick={startAutoBuild} disabled={autoStarting || (autoProfile && !autoProfile.ready)}>
+                        {autoStarting ? 'Starting...' : 'Generate My App'} <ArrowRight size={20} />
                     </button>
+                    {autoProfile && !autoProfile.ready && (
+                        <p style={{ fontSize: 13, color: '#b91c1c', marginTop: 10 }}>Set your store name and store address in Branding first.</p>
+                    )}
+                    <p style={{ marginTop: 14 }}>
+                        <button type="button" onClick={() => setIsStudioMode(true)} style={{ background: 'none', border: 'none', color: '#2563eb', cursor: 'pointer', textDecoration: 'underline' }}>
+                            Customize name, logo and colors instead
+                        </button>
+                    </p>
                 </div>
             ) : null}
 

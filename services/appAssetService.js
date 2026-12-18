@@ -9,6 +9,7 @@ import os from 'os';
 import AppRequest from '../models/AppRequest.js';
 import { uploadBufferToSupabase } from './supabaseStorage.js';
 import { ensureSigningKey } from './appSigningService.js';
+import { buildBrandPackage, buildMarketingScreenshots, loadLogoBuffer, normalizeHex, isLightColor } from './brandAssetService.js';
 import { generateStoreDocs } from './appDocsService.js';
 import { execFile } from 'child_process';
 
@@ -82,117 +83,19 @@ export const generateAppAssets = async (user, jobId = null) => {
         }
         fs.mkdirSync(userAssetsDir, { recursive: true });
 
-        const primaryColor = appColors?.primary || '#3b82f6';
-        const hexColor = parseInt(primaryColor.replace('#', 'FF'), 16); // Convert hex to Jimp color (ARGB)
-        
-        await updateJob("Generating High-Res Icons", 20, "Creating 512x512 app icon...");
-        // --- 1. GENERATE ICON (512x512) & PWA ICONS ---
-        const icon = new Jimp({ width: 512, height: 512, color: hexColor });
-        const maskableIcon = new Jimp({ width: 512, height: 512, color: hexColor });
-        
-        if (appLogo) {
-            try {
-                const base64Data = appLogo.replace(/^data:image\/\w+;base64,/, "");
-                const logoBuffer = Buffer.from(base64Data, 'base64');
-                const logo = await Jimp.read(logoBuffer);
-                
-                logo.resize({ w: 300, h: 300 });
-                const x = (512 - logo.bitmap.width) / 2;
-                const y = (512 - logo.bitmap.height) / 2;
-                icon.composite(logo, x, y);
-                
-                // Maskable safe zone: 80% (409.6px circle)
-                const maskableLogo = await Jimp.read(logoBuffer);
-                maskableLogo.resize({ w: 350, h: 350 });
-                const mx = (512 - maskableLogo.bitmap.width) / 2;
-                const my = (512 - maskableLogo.bitmap.height) / 2;
-                maskableIcon.composite(maskableLogo, mx, my);
-            } catch (err) {
-                console.error("[AssetGen] Logo processing failed for icon:", err.message);
-            }
-        }
-        const iconPath = path.join(userAssetsDir, 'icon.png');
-        await icon.write(iconPath);
-        
-        // PWA standard icons
-        const icon512Path = path.join(userAssetsDir, 'icon-512x512.png');
-        await icon.write(icon512Path);
-        
-        const icon192 = icon.clone().resize({ w: 192, h: 192 });
-        const icon192Path = path.join(userAssetsDir, 'icon-192x192.png');
-        await icon192.write(icon192Path);
-        
-        const maskablePath = path.join(userAssetsDir, 'maskable-icon-512x512.png');
-        await maskableIcon.write(maskablePath);
-        
-        await new Promise(r => setTimeout(r, 100));
-
-        await updateJob("Generating Splash Screen", 30, "Creating 1080x1920 launch splash screen...");
-        // --- 2. GENERATE SPLASH SCREEN (1080x1920) ---
-        const splash = new Jimp({ width: 1080, height: 1920, color: hexColor });
-        if (appLogo) {
-            try {
-                const base64Data = appLogo.replace(/^data:image\/\w+;base64,/, "");
-                const logoBuffer = Buffer.from(base64Data, 'base64');
-                const logo = await Jimp.read(logoBuffer);
-                logo.resize({ w: 400, h: 400 });
-                splash.composite(logo, (1080 - 400) / 2, 600);
-            } catch (err) {}
-        }
-        const splashPath = path.join(userAssetsDir, 'splash.png');
-        await splash.write(splashPath);
-        await new Promise(r => setTimeout(r, 100));
-
-        await updateJob("Generating Feature Graphic", 35, "Creating Play Store feature graphic...");
-        // --- 3. GENERATE FEATURE GRAPHIC (1024x500) ---
-        const feature = new Jimp({ width: 1024, height: 500, color: hexColor });
-        if (appLogo) {
-            try {
-                const base64Data = appLogo.replace(/^data:image\/\w+;base64,/, "");
-                const logoBuffer = Buffer.from(base64Data, 'base64');
-                const logo = await Jimp.read(logoBuffer);
-                logo.resize({ w: 200, h: 200 });
-                feature.composite(logo, 100, 150);
-            } catch (err) {}
-        }
-        const featurePath = path.join(userAssetsDir, 'feature_graphic.png');
-        await feature.write(featurePath);
-        await new Promise(r => setTimeout(r, 100));
-
-        await updateJob("Building Phone Mockups", 40, "Creating app preview screenshots...");
-        // --- 4. GENERATE SCREENSHOTS (Mockups) ---
-        const screenshots = [];
-        const screenshotNames = ['login', 'dashboard', 'wallet'];
-        
-        for (const name of screenshotNames) {
-            const ss = new Jimp({ width: 1080, height: 1920, color: 0xFFFFFFFF }); // White background
-            
-            // Draw a header
-            const header = new Jimp({ width: 1080, height: 200, color: hexColor });
-            ss.composite(header, 0, 0);
-            
-            // Add a mock "phone frame" border
-            const frameColor = [51, 51, 51, 255];
-            for(let i=0; i<40; i++) ss.scan(i, 0, 1, 1920, (x, y, idx) => { ss.bitmap.data.set(frameColor, idx); });
-            for(let i=1040; i<1080; i++) ss.scan(i, 0, 1, 1920, (x, y, idx) => { ss.bitmap.data.set(frameColor, idx); });
-            
-            if (appLogo) {
-                try {
-                    const base64Data = appLogo.replace(/^data:image\/\w+;base64,/, "");
-                    const logoBuffer = Buffer.from(base64Data, 'base64');
-                    const logo = await Jimp.read(logoBuffer);
-                    logo.resize({ w: 300, h: 300 });
-                    ss.composite(logo, (1080 - 300) / 2, 400);
-                } catch (err) {}
-            }
-
-            const ssPath = path.join(userAssetsDir, `screenshot_${name}.png`);
-            await ss.write(ssPath);
-            screenshots.push(`/reseller-assets/${brandName}/screenshot_${name}.png`);
-            await new Promise(r => setTimeout(r, 100));
-        }
-
+        const primaryColor = normalizeHex(appColors?.primary || user.branding?.primaryColor);
         const tenantDomain = user.customDomain ? user.customDomain : (user.subdomain ? `${user.subdomain}.9jasub.com` : 'app.9jasub.com');
+        const tagline = user.branding?.tagline || appSettings.tagline || 'Airtime, data & bill payments made easy';
+
+        // Everything below is generated from the store's own name, logo and colour - the reseller uploads nothing extra.
+        const logoBuf = await loadLogoBuffer(appLogo);
+        await updateJob("Preparing Branding Assets", 20, logoBuf ? "Using your store logo..." : "No store logo found - creating a clean icon from your store name...");
+        const brandPkg = await buildBrandPackage({ appName, tagline, logoBuf, primary: primaryColor, outDir: userAssetsDir });
+
+        await updateJob("Creating Play Store graphics", 35, `Icon, splash screen and feature graphic created (${brandPkg.usedBrowser ? 'HD' : 'basic'} renderer).`);
+        const shotFiles = await buildMarketingScreenshots({ domain: tenantDomain, appName, primary: primaryColor, outDir: userAssetsDir });
+        const screenshots = shotFiles.map(f => `/reseller-assets/${brandName}/${path.basename(f)}`);
+        await updateJob("Creating phone screenshots", 40, shotFiles.length ? `${shotFiles.length} store screenshots created from your live site.` : "Live site screenshots unavailable - see the documents for how to add your own.");
 
         // --- 5. GENERATE METADATA & PWA MANIFEST ---
         const metadata = {
@@ -332,13 +235,17 @@ export const generateAppAssets = async (user, jobId = null) => {
                 javaContent = javaContent.replace('https://mksubdata.com', appUrl);
                 fs.writeFileSync(mainActivityPath, javaContent);
                 
-                const iconResPath = path.join(buildDir, 'app', 'src', 'main', 'res', 'drawable', 'ic_launcher.png');
-                fs.copyFileSync(iconPath, iconResPath);
-                
-                const javaOk = await new Promise(r => execFile('keytool', ['-help'], () => r(true)).on('error', () => r(false)));
-                if (!javaOk || !(process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT)) {
-                    throw new Error("The server's Android build tools (Java + Android SDK) are not installed. Please contact support.");
+                // Launcher icons (adaptive + legacy) and brand theme colour
+                const resDir = path.join(buildDir, 'app', 'src', 'main', 'res');
+                fs.copyFileSync(path.join(userAssetsDir, 'ic_launcher_192.png'), path.join(resDir, 'mipmap-xxxhdpi', 'ic_launcher.png'));
+                fs.copyFileSync(path.join(userAssetsDir, 'ic_launcher_192.png'), path.join(resDir, 'mipmap-xxxhdpi', 'ic_launcher_round.png'));
+                fs.copyFileSync(path.join(userAssetsDir, 'ic_launcher_foreground_432.png'), path.join(resDir, 'drawable-nodpi', 'ic_launcher_foreground.png'));
+                fs.writeFileSync(path.join(resDir, 'values', 'colors.xml'), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="brand">${primaryColor}</color>\n    <color name="ic_launcher_background">${primaryColor}</color>\n</resources>\n`);
+                if (isLightColor(primaryColor)) {
+                    const stylesPath = path.join(resDir, 'values', 'styles.xml');
+                    fs.writeFileSync(stylesPath, fs.readFileSync(stylesPath, 'utf8').replace('name="android:windowLightStatusBar">false', 'name="android:windowLightStatusBar">true'));
                 }
+
                 await updateJob("Compiling Android Binaries (Gradle AssembleRelease)", 60, "Executing non-blocking background Gradle compilation...");
                 const { exec } = await import('child_process');
                 
@@ -387,8 +294,10 @@ export const generateAppAssets = async (user, jobId = null) => {
                         fs.copyFileSync(path.join(userAssetsDir, 'app-release.apk'), path.join(privDir, `${brandName}-release.apk`));
                         fs.copyFileSync(path.join(userAssetsDir, 'icon-512x512.png'), path.join(privDir, 'store-assets', 'icon-512.png'));
                         fs.copyFileSync(path.join(userAssetsDir, 'feature_graphic.png'), path.join(privDir, 'store-assets', 'feature-graphic.png'));
-                        await updateJob("Capturing app screenshots", 85, "Taking phone screenshots of your live app site...");
-                        const shotCount = await captureStoreScreenshots(tenantDomain, path.join(privDir, 'store-assets', 'screenshots'));
+                        fs.mkdirSync(path.join(privDir, 'store-assets', 'screenshots'), { recursive: true });
+                        fs.copyFileSync(path.join(userAssetsDir, 'splash.png'), path.join(privDir, 'store-assets', 'splash.png'));
+                        shotFiles.forEach(f => fs.copyFileSync(f, path.join(privDir, 'store-assets', 'screenshots', path.basename(f))));
+                        const shotCount = shotFiles.length;
                         generateStoreDocs(path.join(privDir, 'documents'), {
                             screenshotsIncluded: shotCount,
                             appName, packageName, versionName, versionCode, brand: brandName, tenantDomain,
@@ -596,35 +505,6 @@ export const generateAppAssets = async (user, jobId = null) => {
 /**
  * Helper to copy directories recursively
  */
-/**
- * Real phone screenshots (1080x1920) of the reseller's live site, for the Play Store listing.
- * Optional: needs `playwright` + Chromium on the server; returns 0 when unavailable.
- */
-async function captureStoreScreenshots(domain, outDir) {
-    let chromium;
-    try { ({ chromium } = await import('playwright')); } catch { return 0; }
-    fs.mkdirSync(outDir, { recursive: true });
-    let browser, count = 0;
-    try {
-        browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
-        const ctx = await browser.newContext({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
-        const page = await ctx.newPage();
-        for (const [name, route] of [['home', '/'], ['login', '/login'], ['signup', '/signup']]) {
-            try {
-                await page.goto(`https://${domain}${route}`, { waitUntil: 'networkidle', timeout: 30000 });
-                await page.waitForTimeout(1500);
-                await page.screenshot({ path: path.join(outDir, `screenshot_${count + 1}_${name}.png`) });
-                count++;
-            } catch (e) { console.warn(`[AssetGen] Screenshot ${name} skipped: ${e.message}`); }
-        }
-    } catch (e) {
-        console.warn('[AssetGen] Screenshot capture unavailable:', e.message);
-    } finally {
-        if (browser) await browser.close().catch(() => {});
-    }
-    return count;
-}
-
 function copyRecursiveSync(src, dest) {
     const exists = fs.existsSync(src);
     const stats = exists && fs.statSync(src);
