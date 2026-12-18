@@ -13,7 +13,7 @@ index 89064be..ff9535f 100644
 +app-keys/
 +app-builds/
 diff --git a/controllers/resellerController.js b/controllers/resellerController.js
-index 90b04d8..6600c86 100644
+index 90b04d8..ab99283 100644
 --- a/controllers/resellerController.js
 +++ b/controllers/resellerController.js
 @@ -13,6 +13,11 @@ import AppRequest from "../models/AppRequest.js";
@@ -136,7 +136,7 @@ index 90b04d8..6600c86 100644
              request
          });
      } catch (err) {
-@@ -1795,3 +1833,57 @@ export const toggleManualService = async (req, res) => {
+@@ -1795,3 +1833,145 @@ export const toggleManualService = async (req, res) => {
          return res.status(500).json({ status: 'error', message: 'Internal Server Error' });
      }
  };
@@ -194,9 +194,97 @@ index 90b04d8..6600c86 100644
 +        res.status(500).json({ message: "Download failed." });
 +    }
 +};
++
++
++// --- PREMIUM/VIP: one-click app. Everything comes from the store profile the reseller already has. ---
++const storeAppProfile = async (user, overrides = {}) => {
++    const appName = String(overrides.appName || user.branding?.siteName || '').trim();
++    const logo = overrides.logo || user.appSettings?.appLogo || user.branding?.logo || null;
++    const primaryColor = overrides.primaryColor || user.appSettings?.appColors?.primary || user.branding?.primaryColor || '#2563eb';
++    const packageName = appName ? await resolvePackageName(user._id, user.branding?.siteName || appName) : null;
++    const tenantDomain = user.customDomain || (user.subdomain ? `${user.subdomain}.9jasub.com` : null);
++    return {
++        appName, logo, primaryColor, packageName, tenantDomain,
++        supportEmail: user.branding?.contactEmail || user.email,
++        whatsapp: user.branding?.whatsappNumber || user.onboardingData?.whatsapp || '',
++        hasLogo: !!logo,
++        ready: !!appName && !!tenantDomain
++    };
++};
++
++export const getAppBuildPreview = async (req, res) => {
++    try {
++        const user = await User.findById(req.user.id);
++        if (!canBuildApps(user)) return res.status(403).json({ message: "Premium Feature Required", upgradeRequired: true });
++        const p = await storeAppProfile(user);
++        // never send the (possibly huge) logo data back; the UI already has it in the store branding
++        res.json({ status: 'success', profile: { ...p, logo: p.logo && p.logo.startsWith('data:') ? 'data' : p.logo } });
++    } catch (err) {
++        res.status(500).json({ message: "Could not read your store profile." });
++    }
++};
++
++export const autoBuildApp = async (req, res) => {
++    try {
++        const user = await User.findById(req.user.id);
++        if (!canBuildApps(user)) {
++            return res.status(403).json({ message: "Mobile app building is a Premium / VIP reseller feature.", upgradeRequired: true });
++        }
++        const p = await storeAppProfile(user, req.body || {});
++        if (!p.appName) {
++            return res.status(400).json({ message: "Please set your store name first (Branding settings), then press Generate again." });
++        }
++        if (!p.tenantDomain) {
++            return res.status(400).json({ message: "Your store website address is not ready yet. Please claim your store address first." });
++        }
++
++        user.appSettings = {
++            ...(user.appSettings || {}),
++            appName: p.appName,
++            appLogo: p.logo || undefined,
++            appColors: { primary: p.primaryColor, secondary: user.branding?.secondaryColor || p.primaryColor, accent: '#f59e0b' },
++            packageName: p.packageName,
++            updatedAt: new Date()
++        };
++
++        const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
++        const recent = await AppBuildJob.countDocuments({ resellerId: user._id, createdAt: { $gte: dayAgo } });
++        if (recent >= 10) return res.status(429).json({ message: "Build limit reached for today. Please try again tomorrow." });
++
++        const job = await jobQueue.enqueueJob(user._id, p.appName, p.packageName);
++        user.appSettings.lastBuildJob = job._id;
++        user.appSettings.managedStatus = 'Generating...';
++        user.markModified('appSettings');
++        await user.save();
++
++        const meta = { targetSdk: 36, compileSdk: 36, generatedEngine: 'Automatic Store App Builder' };
++        let request = await AppRequest.findOne({ resellerId: user._id });
++        const fields = {
++            appName: p.appName, logo: p.logo || undefined, primaryColor: p.primaryColor,
++            supportEmail: p.supportEmail, resellerPhone: p.whatsapp,
++            resellerAppUrl: `https://${p.tenantDomain}`,
++            packageIdentifiers: { packageName: p.packageName, bundleId: p.packageName },
++            packageMetadata: meta,
++            status: 'Generating...', adminNotes: 'Automatic build queued.'
++        };
++        if (request) { Object.assign(request, fields); await request.save(); }
++        else { request = await AppRequest.create({ resellerId: user._id, ...fields }); }
++
++        socketService.emitAppBuildStatus(user._id, { status: 'Generating...', appName: p.appName });
++        res.json({
++            status: 'success',
++            message: 'Your app is in the build queue. It builds automatically and usually takes a few minutes.',
++            jobId: job._id,
++            profile: { appName: p.appName, packageName: p.packageName, primaryColor: p.primaryColor, hasLogo: p.hasLogo }
++        });
++    } catch (err) {
++        console.error("[AutoBuildApp Error]", err);
++        res.status(500).json({ message: "Could not start your app build: " + err.message });
++    }
++};
 diff --git a/deploy/vps/install-android-toolchain.sh b/deploy/vps/install-android-toolchain.sh
 new file mode 100644
-index 0000000..c382704
+index 0000000..bb1589d
 --- /dev/null
 +++ b/deploy/vps/install-android-toolchain.sh
 @@ -0,0 +1,41 @@
@@ -205,7 +293,7 @@ index 0000000..c382704
 +# Usage (as root): bash install-android-toolchain.sh
 +set -euo pipefail
 +SDK=/opt/android-sdk
-+GRADLE_VER=8.5
++GRADLE_VER=8.11.1
 +CMDLINE_ZIP=commandlinetools-linux-11076708_latest.zip
 +
 +apt-get update -y
@@ -224,7 +312,7 @@ index 0000000..c382704
 +fi
 +export ANDROID_HOME=$SDK
 +yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
-+$SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
++$SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 +
 +# Optional: real phone screenshots for the Play Store listing (Chromium via Playwright, installed beside the backend)
 +BACKEND_DIR="${BACKEND_DIR:-/root/9jasub-release/mk-digital-backend}"
@@ -237,7 +325,7 @@ index 0000000..c382704
 +echo "Toolchain installed. Add these lines to the backend .env, then restart the backend:"
 +echo "  ENABLE_EXPERIMENTAL_NATIVE_GRADLE=true"
 +echo "  ANDROID_HOME=$SDK"
-+echo "  ANDROID_BUILD_TOOLS=34.0.0"
++echo "  ANDROID_BUILD_TOOLS=36.0.0"
 +echo "  GRADLE_BIN=/usr/local/bin/gradle"
 +echo "  APP_KEY_SECRET=$(openssl rand -hex 32)   # keep this value safe and backed up"
 +java -version 2>&1 | head -1; gradle -v | grep Gradle
@@ -300,7 +388,7 @@ index 52361ec..e48c571 100644
 +    next();
 +};
 diff --git a/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx b/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx
-index 5dc31f2..a2c25fb 100644
+index 5dc31f2..d91a059 100644
 --- a/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx
 +++ b/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx
 @@ -3,7 +3,7 @@ import {
@@ -320,7 +408,16 @@ index 5dc31f2..a2c25fb 100644
                      deliveryDate: data.deliveryDate || prev?.deliveryDate
                  }));
              }
-@@ -205,7 +206,41 @@ const ResellerApp = ({ user, refreshUser }) => {
+@@ -194,7 +195,7 @@ const ResellerApp = ({ user, refreshUser }) => {
+         setLoading(true);
+         setMsg({ type: '', text: '' });
+         try {
+-            const res = await API.post('/api/reseller/generate-assets');
++            const res = await API.post('/api/reseller/app-build');
+             setMsg({ type: 'success', text: 'Build pipeline retriggered successfully!' });
+             await fetchRequestStatus();
+         } catch (err) {
+@@ -205,7 +206,63 @@ const ResellerApp = ({ user, refreshUser }) => {
          }
      };
  
@@ -346,6 +443,28 @@ index 5dc31f2..a2c25fb 100644
 +        return () => { stop = true; clearInterval(t); };
 +    }, [requestData?.status, isEnabled]);
 +
++    // One-click app: everything is taken from the store profile
++    const [autoProfile, setAutoProfile] = useState(null);
++    const [autoStarting, setAutoStarting] = useState(false);
++    useEffect(() => {
++        if (!isEnabled || requestData) return;
++        API.get('/api/reseller/app-build/preview').then(r => setAutoProfile(r.data.profile)).catch(() => {});
++    }, [isEnabled, requestData]);
++
++    const startAutoBuild = async () => {
++        setAutoStarting(true);
++        setMsg({ type: '', text: '' });
++        try {
++            const res = await API.post('/api/reseller/app-build');
++            setMsg({ type: 'success', text: res.data.message || 'Your app is in the build queue.' });
++            await fetchRequestStatus();
++        } catch (err) {
++            setMsg({ type: 'error', text: err.response?.data?.message || 'Could not start the build.' });
++        } finally {
++            setAutoStarting(false);
++        }
++    };
++
 +    const downloadArtifact = async (kind) => {
 +        setMsg({ type: '', text: '' });
 +        try {
@@ -363,7 +482,7 @@ index 5dc31f2..a2c25fb 100644
  
      // Feature Check
      if (!isEnabled) {
-@@ -261,8 +296,8 @@ const ResellerApp = ({ user, refreshUser }) => {
+@@ -261,8 +318,8 @@ const ResellerApp = ({ user, refreshUser }) => {
          { title: "Your Mobile App is Ready", desc: "Ready" }
      ];
  
@@ -374,7 +493,55 @@ index 5dc31f2..a2c25fb 100644
  
      const getStatusMessage = (status) => {
          if (status === 'Pending Review') return 'App Request Submitted';
-@@ -681,6 +716,21 @@ const ResellerApp = ({ user, refreshUser }) => {
+@@ -298,20 +355,37 @@ const ResellerApp = ({ user, refreshUser }) => {
+                             <Smartphone size={72} className="phone-floating-icon" />
+                         </div>
+                     </div>
+-                    <h2>Launch Your Custom Branded App</h2>
++                    <h2>Your App, Built Automatically</h2>
+                     <p className="empty-state-desc">
+-                        Give your business the premier mobile presence it deserves. Upload your logo, select your signature brand colors, and let our dedicated fintech publishing team compile your professional application seamlessly.
++                        We use your store name, logo and colors to build your Android app and everything Google Play needs: the app file, icons, screenshots, descriptions and privacy policy. Nothing to upload.
+                     </p>
+-                    
+-                    <div className="simple-steps-row">
+-                        <div className="step-badge"><span>1</span> Enter Brand Info</div>
+-                        <div className="step-badge"><span>2</span> Pick Live Colors</div>
+-                        <div className="step-badge"><span>3</span> We Handle Rest</div>
+-                    </div>
+ 
+-                    <button className="launch-studio-btn" onClick={() => setIsStudioMode(true)}>
+-                        Click Build App <ArrowRight size={20} />
++                    {autoProfile && (
++                        <div style={{ display: 'flex', alignItems: 'center', gap: 16, background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 16, padding: 16, margin: '16px auto', maxWidth: 440, textAlign: 'left' }}>
++                            <div style={{ width: 64, height: 64, borderRadius: 16, background: autoProfile.primaryColor, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flex: 'none' }}>
++                                {user?.branding?.logo
++                                    ? <img src={user.branding.logo} alt="" style={{ maxWidth: '80%', maxHeight: '80%', objectFit: 'contain' }} />
++                                    : <span style={{ color: '#fff', fontWeight: 800, fontSize: 24 }}>{(autoProfile.appName || 'A').slice(0, 2).toUpperCase()}</span>}
++                            </div>
++                            <div style={{ minWidth: 0 }}>
++                                <div style={{ fontWeight: 800, fontSize: 18 }}>{autoProfile.appName || 'Store name not set'}</div>
++                                <div style={{ fontSize: 13, color: '#64748b', wordBreak: 'break-all' }}>{autoProfile.packageName || 'Set your store name in Branding first'}</div>
++                                {!autoProfile.hasLogo && <div style={{ fontSize: 12, color: '#b45309' }}>No logo yet - we will create one from your store name. Add a logo in Branding for a better icon.</div>}
++                            </div>
++                        </div>
++                    )}
++
++                    <button className="launch-studio-btn" onClick={startAutoBuild} disabled={autoStarting || (autoProfile && !autoProfile.ready)}>
++                        {autoStarting ? 'Starting...' : 'Generate My App'} <ArrowRight size={20} />
+                     </button>
++                    {autoProfile && !autoProfile.ready && (
++                        <p style={{ fontSize: 13, color: '#b91c1c', marginTop: 10 }}>Set your store name and store address in Branding first.</p>
++                    )}
++                    <p style={{ marginTop: 14 }}>
++                        <button type="button" onClick={() => setIsStudioMode(true)} style={{ background: 'none', border: 'none', color: '#2563eb', cursor: 'pointer', textDecoration: 'underline' }}>
++                            Customize name, logo and colors instead
++                        </button>
++                    </p>
+                 </div>
+             ) : null}
+ 
+@@ -681,6 +755,21 @@ const ResellerApp = ({ user, refreshUser }) => {
                                  </div>
                              )}
  
@@ -396,7 +563,7 @@ index 5dc31f2..a2c25fb 100644
                              {/* Completed Download Center - Displayed when build ready */}
                              {isSuccessStatus && (
                                  <div className="ready-artifact-card animate-bounce-in">
-@@ -711,6 +761,20 @@ const ResellerApp = ({ user, refreshUser }) => {
+@@ -711,6 +800,20 @@ const ResellerApp = ({ user, refreshUser }) => {
                                              </a>
                                          )}
   
@@ -417,7 +584,7 @@ index 5dc31f2..a2c25fb 100644
                                          <button 
                                              className="secondary-share-btn"
                                              onClick={() => {
-@@ -738,6 +802,9 @@ const ResellerApp = ({ user, refreshUser }) => {
+@@ -738,6 +841,9 @@ const ResellerApp = ({ user, refreshUser }) => {
                                              <strong>Admin Feedback:</strong> {requestData.adminNotes}
                                          </div>
                                      )}
@@ -481,19 +648,51 @@ index 0000000..d14618d
 +}, { timestamps: true });
 +
 +export default mongoose.model("AppSigningKey", appSigningKeySchema);
+diff --git a/models/User.js b/models/User.js
+index a7041d4..8f7d295 100644
+--- a/models/User.js
++++ b/models/User.js
+@@ -219,7 +219,13 @@ const userSchema = new mongoose.Schema({
+         featureGraphicUrl: String,
+         screenshots: [String],
+         isReady: { type: Boolean, default: false },
+-        lastGeneratedAt: Date
++        lastGeneratedAt: Date,
++        aabUrl: String,
++        docsUrl: String,
++        packageZipUrl: String,
++        aabFileSize: String,
++        versionCode: Number,
++        versionName: String
+       },
+       playStoreMetadata: {
+         shortDescription: String,
+@@ -228,6 +234,10 @@ const userSchema = new mongoose.Schema({
+         privacyPolicyUrl: String,
+         websiteUrl: String
+       },
++      tagline: String,
++      lastBuildJob: { type: mongoose.Schema.Types.ObjectId, ref: 'AppBuildJob' },
++      managedStatus: String,
++      updatedAt: Date,
+       oneSignalAppId: String,
+       googleJson: String, // Stringified JSON for Firebase
+       appleAuth: String
 diff --git a/routes/resellerRoutes.js b/routes/resellerRoutes.js
-index 4fcffb5..d586a43 100644
+index 4fcffb5..3e7932c 100644
 --- a/routes/resellerRoutes.js
 +++ b/routes/resellerRoutes.js
-@@ -17,6 +17,7 @@ import {
+@@ -17,6 +17,9 @@ import {
      triggerAssetRegeneration,
      getBuildStatus,
      getBuildHistory,
 +    downloadAppArtifact,
++    autoBuildApp,
++    getAppBuildPreview,
      submitAppRequest,
      getAppRequest,
      submitDomainRequest,
-@@ -43,7 +44,7 @@ import {
+@@ -43,7 +46,7 @@ import {
      getPublicResellerShowcase
  } from "../controllers/resellerController.js";
  import { getEmailCampaigns, sendEmailCampaign } from "../controllers/resellerEmailCampaignController.js";
@@ -502,7 +701,7 @@ index 4fcffb5..d586a43 100644
  import { restrictToMainDomain } from "../middlewares/whiteLabel.js";
  
  const router = express.Router();
-@@ -85,11 +86,13 @@ router.delete("/content/:id", restrictToPremium, deleteResellerContent);
+@@ -85,11 +88,14 @@ router.delete("/content/:id", restrictToPremium, deleteResellerContent);
  // Premium Feature: Advanced Branding
  router.post("/branding", restrictToPremium, updateBranding);
  router.post("/manual-services/toggle", restrictToBasicOrPremium, toggleManualService);
@@ -516,12 +715,13 @@ index 4fcffb5..d586a43 100644
 +router.post("/generate-assets", restrictToAppBuilder, triggerAssetRegeneration);
 +router.get("/build-status", restrictToAppBuilder, getBuildStatus);
 +router.get("/build-history", restrictToAppBuilder, getBuildHistory);
-+router.post("/app-build", restrictToAppBuilder, triggerAssetRegeneration);
++router.post("/app-build", restrictToAppBuilder, autoBuildApp);
++router.get("/app-build/preview", restrictToAppBuilder, getAppBuildPreview);
 +router.get("/app-build/download/:kind", restrictToAppBuilder, downloadAppArtifact);
  
  // Upgrade logic (Available to all resellers)
  router.get("/premium-pricing", getPremiumPricing);
-@@ -99,8 +102,8 @@ router.post("/seen-welcome", restrictToBasicOrPremium, seenWelcomeBanner);
+@@ -99,8 +105,8 @@ router.post("/seen-welcome", restrictToBasicOrPremium, seenWelcomeBanner);
  router.post("/seen-business-guide", restrictToBasicOrPremium, seenBusinessGuide);
  
  // Managed Operations (Available to all resellers, but specific features gated inside)
@@ -576,14 +776,15 @@ index b1d547a..7cb75ea 100644
      maxAge: '1d',
      etag: true,
 diff --git a/services/appAssetService.js b/services/appAssetService.js
-index ea16b85..2659268 100644
+index ea16b85..5a12414 100644
 --- a/services/appAssetService.js
 +++ b/services/appAssetService.js
-@@ -8,6 +8,11 @@ import socketService from './socketService.js';
+@@ -8,6 +8,12 @@ import socketService from './socketService.js';
  import os from 'os';
  import AppRequest from '../models/AppRequest.js';
  import { uploadBufferToSupabase } from './supabaseStorage.js';
 +import { ensureSigningKey } from './appSigningService.js';
++import { buildBrandPackage, buildMarketingScreenshots, loadLogoBuffer, normalizeHex, isLightColor } from './brandAssetService.js';
 +import { generateStoreDocs } from './appDocsService.js';
 +import { execFile } from 'child_process';
 +
@@ -591,7 +792,7 @@ index ea16b85..2659268 100644
  
  const ASSETS_DIR = path.join(process.cwd(), 'reseller-assets');
  
-@@ -44,6 +49,7 @@ export const generateAppAssets = async (user, jobId = null) => {
+@@ -44,6 +50,7 @@ export const generateAppAssets = async (user, jobId = null) => {
      };
  
      const startTime = Date.now();
@@ -599,7 +800,136 @@ index ea16b85..2659268 100644
      try {
          await updateJob("Preparing Branding Assets", 10, "Starting App Branding Engine...");
          let job = null;
-@@ -262,6 +268,7 @@ export const generateAppAssets = async (user, jobId = null) => {
+@@ -76,117 +83,19 @@ export const generateAppAssets = async (user, jobId = null) => {
+         }
+         fs.mkdirSync(userAssetsDir, { recursive: true });
+ 
+-        const primaryColor = appColors?.primary || '#3b82f6';
+-        const hexColor = parseInt(primaryColor.replace('#', 'FF'), 16); // Convert hex to Jimp color (ARGB)
+-        
+-        await updateJob("Generating High-Res Icons", 20, "Creating 512x512 app icon...");
+-        // --- 1. GENERATE ICON (512x512) & PWA ICONS ---
+-        const icon = new Jimp({ width: 512, height: 512, color: hexColor });
+-        const maskableIcon = new Jimp({ width: 512, height: 512, color: hexColor });
+-        
+-        if (appLogo) {
+-            try {
+-                const base64Data = appLogo.replace(/^data:image\/\w+;base64,/, "");
+-                const logoBuffer = Buffer.from(base64Data, 'base64');
+-                const logo = await Jimp.read(logoBuffer);
+-                
+-                logo.resize({ w: 300, h: 300 });
+-                const x = (512 - logo.bitmap.width) / 2;
+-                const y = (512 - logo.bitmap.height) / 2;
+-                icon.composite(logo, x, y);
+-                
+-                // Maskable safe zone: 80% (409.6px circle)
+-                const maskableLogo = await Jimp.read(logoBuffer);
+-                maskableLogo.resize({ w: 350, h: 350 });
+-                const mx = (512 - maskableLogo.bitmap.width) / 2;
+-                const my = (512 - maskableLogo.bitmap.height) / 2;
+-                maskableIcon.composite(maskableLogo, mx, my);
+-            } catch (err) {
+-                console.error("[AssetGen] Logo processing failed for icon:", err.message);
+-            }
+-        }
+-        const iconPath = path.join(userAssetsDir, 'icon.png');
+-        await icon.write(iconPath);
+-        
+-        // PWA standard icons
+-        const icon512Path = path.join(userAssetsDir, 'icon-512x512.png');
+-        await icon.write(icon512Path);
+-        
+-        const icon192 = icon.clone().resize({ w: 192, h: 192 });
+-        const icon192Path = path.join(userAssetsDir, 'icon-192x192.png');
+-        await icon192.write(icon192Path);
+-        
+-        const maskablePath = path.join(userAssetsDir, 'maskable-icon-512x512.png');
+-        await maskableIcon.write(maskablePath);
+-        
+-        await new Promise(r => setTimeout(r, 100));
+-
+-        await updateJob("Generating Splash Screen", 30, "Creating 1080x1920 launch splash screen...");
+-        // --- 2. GENERATE SPLASH SCREEN (1080x1920) ---
+-        const splash = new Jimp({ width: 1080, height: 1920, color: hexColor });
+-        if (appLogo) {
+-            try {
+-                const base64Data = appLogo.replace(/^data:image\/\w+;base64,/, "");
+-                const logoBuffer = Buffer.from(base64Data, 'base64');
+-                const logo = await Jimp.read(logoBuffer);
+-                logo.resize({ w: 400, h: 400 });
+-                splash.composite(logo, (1080 - 400) / 2, 600);
+-            } catch (err) {}
+-        }
+-        const splashPath = path.join(userAssetsDir, 'splash.png');
+-        await splash.write(splashPath);
+-        await new Promise(r => setTimeout(r, 100));
+-
+-        await updateJob("Generating Feature Graphic", 35, "Creating Play Store feature graphic...");
+-        // --- 3. GENERATE FEATURE GRAPHIC (1024x500) ---
+-        const feature = new Jimp({ width: 1024, height: 500, color: hexColor });
+-        if (appLogo) {
+-            try {
+-                const base64Data = appLogo.replace(/^data:image\/\w+;base64,/, "");
+-                const logoBuffer = Buffer.from(base64Data, 'base64');
+-                const logo = await Jimp.read(logoBuffer);
+-                logo.resize({ w: 200, h: 200 });
+-                feature.composite(logo, 100, 150);
+-            } catch (err) {}
+-        }
+-        const featurePath = path.join(userAssetsDir, 'feature_graphic.png');
+-        await feature.write(featurePath);
+-        await new Promise(r => setTimeout(r, 100));
+-
+-        await updateJob("Building Phone Mockups", 40, "Creating app preview screenshots...");
+-        // --- 4. GENERATE SCREENSHOTS (Mockups) ---
+-        const screenshots = [];
+-        const screenshotNames = ['login', 'dashboard', 'wallet'];
+-        
+-        for (const name of screenshotNames) {
+-            const ss = new Jimp({ width: 1080, height: 1920, color: 0xFFFFFFFF }); // White background
+-            
+-            // Draw a header
+-            const header = new Jimp({ width: 1080, height: 200, color: hexColor });
+-            ss.composite(header, 0, 0);
+-            
+-            // Add a mock "phone frame" border
+-            const frameColor = [51, 51, 51, 255];
+-            for(let i=0; i<40; i++) ss.scan(i, 0, 1, 1920, (x, y, idx) => { ss.bitmap.data.set(frameColor, idx); });
+-            for(let i=1040; i<1080; i++) ss.scan(i, 0, 1, 1920, (x, y, idx) => { ss.bitmap.data.set(frameColor, idx); });
+-            
+-            if (appLogo) {
+-                try {
+-                    const base64Data = appLogo.replace(/^data:image\/\w+;base64,/, "");
+-                    const logoBuffer = Buffer.from(base64Data, 'base64');
+-                    const logo = await Jimp.read(logoBuffer);
+-                    logo.resize({ w: 300, h: 300 });
+-                    ss.composite(logo, (1080 - 300) / 2, 400);
+-                } catch (err) {}
+-            }
++        const primaryColor = normalizeHex(appColors?.primary || user.branding?.primaryColor);
++        const tenantDomain = user.customDomain ? user.customDomain : (user.subdomain ? `${user.subdomain}.9jasub.com` : 'app.9jasub.com');
++        const tagline = user.branding?.tagline || appSettings.tagline || 'Airtime, data & bill payments made easy';
+ 
+-            const ssPath = path.join(userAssetsDir, `screenshot_${name}.png`);
+-            await ss.write(ssPath);
+-            screenshots.push(`/reseller-assets/${brandName}/screenshot_${name}.png`);
+-            await new Promise(r => setTimeout(r, 100));
+-        }
++        // Everything below is generated from the store's own name, logo and colour - the reseller uploads nothing extra.
++        const logoBuf = await loadLogoBuffer(appLogo);
++        await updateJob("Preparing Branding Assets", 20, logoBuf ? "Using your store logo..." : "No store logo found - creating a clean icon from your store name...");
++        const brandPkg = await buildBrandPackage({ appName, tagline, logoBuf, primary: primaryColor, outDir: userAssetsDir });
+ 
+-        const tenantDomain = user.customDomain ? user.customDomain : (user.subdomain ? `${user.subdomain}.9jasub.com` : 'app.9jasub.com');
++        await updateJob("Creating Play Store graphics", 35, `Icon, splash screen and feature graphic created (${brandPkg.usedBrowser ? 'HD' : 'basic'} renderer).`);
++        const shotFiles = await buildMarketingScreenshots({ domain: tenantDomain, appName, primary: primaryColor, outDir: userAssetsDir });
++        const screenshots = shotFiles.map(f => `/reseller-assets/${brandName}/${path.basename(f)}`);
++        await updateJob("Creating phone screenshots", 40, shotFiles.length ? `${shotFiles.length} store screenshots created from your live site.` : "Live site screenshots unavailable - see the documents for how to add your own.");
+ 
+         // --- 5. GENERATE METADATA & PWA MANIFEST ---
+         const metadata = {
+@@ -262,6 +171,7 @@ export const generateAppAssets = async (user, jobId = null) => {
          if (process.env.ENABLE_EXPERIMENTAL_NATIVE_GRADLE === 'true') {
              console.log(`[AssetGen] Starting native Android build for ${appName}...`);
              const buildDir = path.join(process.cwd(), 'builds', brandName);
@@ -607,7 +937,7 @@ index ea16b85..2659268 100644
              const templateDir = path.join(process.cwd(), 'templates', 'android-base');
              
              try {
-@@ -290,15 +297,36 @@ export const generateAppAssets = async (user, jobId = null) => {
+@@ -290,23 +200,52 @@ export const generateAppAssets = async (user, jobId = null) => {
                  const gradlePath = path.join(buildDir, 'app', 'build.gradle');
                  let gradleContent = fs.readFileSync(gradlePath, 'utf8');
                  gradleContent = gradleContent.replace('applicationId "com.mksubdata.app"', `applicationId "${packageName || `com.mksubdata.${brandName}`}"`);
@@ -652,18 +982,26 @@ index ea16b85..2659268 100644
                  const mainActivityPath = path.join(buildDir, 'app', 'src', 'main', 'java', 'com', 'mksubdata', 'app', 'MainActivity.java');
                  let javaContent = fs.readFileSync(mainActivityPath, 'utf8');
                  javaContent = javaContent.replace('https://mksubdata.com', appUrl);
-@@ -307,6 +335,10 @@ export const generateAppAssets = async (user, jobId = null) => {
-                 const iconResPath = path.join(buildDir, 'app', 'src', 'main', 'res', 'drawable', 'ic_launcher.png');
-                 fs.copyFileSync(iconPath, iconResPath);
+                 fs.writeFileSync(mainActivityPath, javaContent);
                  
-+                const javaOk = await new Promise(r => execFile('keytool', ['-help'], () => r(true)).on('error', () => r(false)));
-+                if (!javaOk || !(process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT)) {
-+                    throw new Error("The server's Android build tools (Java + Android SDK) are not installed. Please contact support.");
+-                const iconResPath = path.join(buildDir, 'app', 'src', 'main', 'res', 'drawable', 'ic_launcher.png');
+-                fs.copyFileSync(iconPath, iconResPath);
+-                
++                // Launcher icons (adaptive + legacy) and brand theme colour
++                const resDir = path.join(buildDir, 'app', 'src', 'main', 'res');
++                fs.copyFileSync(path.join(userAssetsDir, 'ic_launcher_192.png'), path.join(resDir, 'mipmap-xxxhdpi', 'ic_launcher.png'));
++                fs.copyFileSync(path.join(userAssetsDir, 'ic_launcher_192.png'), path.join(resDir, 'mipmap-xxxhdpi', 'ic_launcher_round.png'));
++                fs.copyFileSync(path.join(userAssetsDir, 'ic_launcher_foreground_432.png'), path.join(resDir, 'drawable-nodpi', 'ic_launcher_foreground.png'));
++                fs.writeFileSync(path.join(resDir, 'values', 'colors.xml'), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="brand">${primaryColor}</color>\n    <color name="ic_launcher_background">${primaryColor}</color>\n</resources>\n`);
++                if (isLightColor(primaryColor)) {
++                    const stylesPath = path.join(resDir, 'values', 'styles.xml');
++                    fs.writeFileSync(stylesPath, fs.readFileSync(stylesPath, 'utf8').replace('name="android:windowLightStatusBar">false', 'name="android:windowLightStatusBar">true'));
 +                }
++
                  await updateJob("Compiling Android Binaries (Gradle AssembleRelease)", 60, "Executing non-blocking background Gradle compilation...");
                  const { exec } = await import('child_process');
                  
-@@ -324,18 +356,18 @@ export const generateAppAssets = async (user, jobId = null) => {
+@@ -324,18 +263,18 @@ export const generateAppAssets = async (user, jobId = null) => {
                      
                      // Resolve gradle executable
                      const customGradlePath = "C:\\gradle-8.5\\bin\\gradle.bat";
@@ -685,7 +1023,7 @@ index ea16b85..2659268 100644
                      
                      let sourceApk = path.join(buildDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
                      if (!fs.existsSync(sourceApk)) sourceApk = path.join(buildDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release-unsigned.apk');
-@@ -343,6 +375,46 @@ export const generateAppAssets = async (user, jobId = null) => {
+@@ -343,6 +282,48 @@ export const generateAppAssets = async (user, jobId = null) => {
                      if (fs.existsSync(sourceApk)) {
                          fs.copyFileSync(sourceApk, path.join(userAssetsDir, 'app-release.apk'));
                          console.log(`[AssetGen] Native build succeeded and APK moved securely.`);
@@ -701,8 +1039,10 @@ index ea16b85..2659268 100644
 +                        fs.copyFileSync(path.join(userAssetsDir, 'app-release.apk'), path.join(privDir, `${brandName}-release.apk`));
 +                        fs.copyFileSync(path.join(userAssetsDir, 'icon-512x512.png'), path.join(privDir, 'store-assets', 'icon-512.png'));
 +                        fs.copyFileSync(path.join(userAssetsDir, 'feature_graphic.png'), path.join(privDir, 'store-assets', 'feature-graphic.png'));
-+                        await updateJob("Capturing app screenshots", 85, "Taking phone screenshots of your live app site...");
-+                        const shotCount = await captureStoreScreenshots(tenantDomain, path.join(privDir, 'store-assets', 'screenshots'));
++                        fs.mkdirSync(path.join(privDir, 'store-assets', 'screenshots'), { recursive: true });
++                        fs.copyFileSync(path.join(userAssetsDir, 'splash.png'), path.join(privDir, 'store-assets', 'splash.png'));
++                        shotFiles.forEach(f => fs.copyFileSync(f, path.join(privDir, 'store-assets', 'screenshots', path.basename(f))));
++                        const shotCount = shotFiles.length;
 +                        generateStoreDocs(path.join(privDir, 'documents'), {
 +                            screenshotsIncluded: shotCount,
 +                            appName, packageName, versionName, versionCode, brand: brandName, tenantDomain,
@@ -732,7 +1072,7 @@ index ea16b85..2659268 100644
                      } else {
                          throw new Error("Gradle compilation succeeded but no APK artifact was found in the output directory.");
                      }
-@@ -388,6 +460,14 @@ export const generateAppAssets = async (user, jobId = null) => {
+@@ -388,6 +369,14 @@ export const generateAppAssets = async (user, jobId = null) => {
              screenshots: screenshots,
              isReady: true,
              lastGeneratedAt: new Date(),
@@ -747,7 +1087,7 @@ index ea16b85..2659268 100644
              pwaUrl: `https://${tenantDomain}`
          };
  
-@@ -397,6 +477,12 @@ export const generateAppAssets = async (user, jobId = null) => {
+@@ -397,6 +386,12 @@ export const generateAppAssets = async (user, jobId = null) => {
              request.apkUrl = apkUrl;
              request.apkFileSize = calculatedSize;
              request.apkUploadedAt = new Date();
@@ -760,45 +1100,9 @@ index ea16b85..2659268 100644
              request.status = 'APK Ready';
              request.adminNotes = `Branded APK successfully generated and stored in cloud repository (${calculatedSize}).`;
              await request.save();
-@@ -510,6 +596,35 @@ export const generateAppAssets = async (user, jobId = null) => {
- /**
-  * Helper to copy directories recursively
-  */
-+/**
-+ * Real phone screenshots (1080x1920) of the reseller's live site, for the Play Store listing.
-+ * Optional: needs `playwright` + Chromium on the server; returns 0 when unavailable.
-+ */
-+async function captureStoreScreenshots(domain, outDir) {
-+    let chromium;
-+    try { ({ chromium } = await import('playwright')); } catch { return 0; }
-+    fs.mkdirSync(outDir, { recursive: true });
-+    let browser, count = 0;
-+    try {
-+        browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
-+        const ctx = await browser.newContext({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
-+        const page = await ctx.newPage();
-+        for (const [name, route] of [['home', '/'], ['login', '/login'], ['signup', '/signup']]) {
-+            try {
-+                await page.goto(`https://${domain}${route}`, { waitUntil: 'networkidle', timeout: 30000 });
-+                await page.waitForTimeout(1500);
-+                await page.screenshot({ path: path.join(outDir, `screenshot_${count + 1}_${name}.png`) });
-+                count++;
-+            } catch (e) { console.warn(`[AssetGen] Screenshot ${name} skipped: ${e.message}`); }
-+        }
-+    } catch (e) {
-+        console.warn('[AssetGen] Screenshot capture unavailable:', e.message);
-+    } finally {
-+        if (browser) await browser.close().catch(() => {});
-+    }
-+    return count;
-+}
-+
- function copyRecursiveSync(src, dest) {
-     const exists = fs.existsSync(src);
-     const stats = exists && fs.statSync(src);
 diff --git a/services/appDocsService.js b/services/appDocsService.js
 new file mode 100644
-index 0000000..71b9182
+index 0000000..363dd8c
 --- /dev/null
 +++ b/services/appDocsService.js
 @@ -0,0 +1,135 @@
@@ -828,7 +1132,7 @@ index 0000000..71b9182
 +| Version name | ${a.versionName} |
 +| Version code | ${a.versionCode} (must be higher on every Play Store upload) |
 +| Min Android version | 7.0 (API 24) |
-+| Target Android version | 14 (API 34) |
++| Target Android version | Android 16 (API 36) |
 +| Website loaded in app | ${site} |
 +| Support email | ${a.supportEmail} |
 +| Generated on | ${today} |
@@ -1016,6 +1320,237 @@ index 0000000..38c56c8
 +    });
 +    return { storeFile, alias, password, sha256 };
 +};
+diff --git a/services/brandAssetService.js b/services/brandAssetService.js
+new file mode 100644
+index 0000000..4bdecd7
+--- /dev/null
++++ b/services/brandAssetService.js
+@@ -0,0 +1,225 @@
++import { Jimp } from 'jimp';
++import fs from 'fs';
++import path from 'path';
++
++/**
++ * Turns a reseller's existing store branding (name, logo, colour) into everything the
++ * Play Store and the Android app need: launcher icons, splash, feature graphic and
++ * marketing screenshots. Nothing here asks the reseller for input.
++ *
++ * Graphics are drawn with headless Chromium (Playwright) when it is installed on the
++ * server; otherwise a simpler Jimp version is produced so builds never fail because of it.
++ */
++
++const FONT = `"Inter","Segoe UI","Noto Sans","DejaVu Sans","Liberation Sans",Arial,sans-serif`;
++
++// ---------- colour helpers ----------
++export const normalizeHex = (c, fallback = '#2563eb') => {
++    const m = String(c || '').trim().match(/^#?([0-9a-f]{6}|[0-9a-f]{3})$/i);
++    if (!m) return fallback;
++    let h = m[1];
++    if (h.length === 3) h = h.split('').map(x => x + x).join('');
++    return '#' + h.toLowerCase();
++};
++const rgb = (hex) => { const h = normalizeHex(hex).slice(1); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); };
++export const shade = (hex, f) => '#' + rgb(hex).map(v => Math.max(0, Math.min(255, Math.round(f < 0 ? v * (1 + f) : v + (255 - v) * f))).toString(16).padStart(2, '0')).join('');
++export const isLightColor = (hex) => { const [r, g, b] = rgb(hex); return (0.299 * r + 0.587 * g + 0.114 * b) > 170; };
++
++const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
++const initials = (name) => (String(name || 'A').match(/[A-Za-z0-9]+/g) || ['A']).slice(0, 2).map(w => w[0]).join('').toUpperCase();
++
++// ---------- headless browser (optional) ----------
++let chromiumPromise;
++const getChromium = () => {
++    if (!chromiumPromise) chromiumPromise = import('playwright').then(m => m.chromium).catch(() => null);
++    return chromiumPromise;
++};
++
++export const withBrowser = async (fn) => {
++    const chromium = await getChromium();
++    if (!chromium) return null;
++    let browser;
++    try {
++        browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
++        return await fn(browser);
++    } catch (e) {
++        console.warn('[BrandAssets] Browser rendering unavailable:', e.message);
++        return null;
++    } finally {
++        if (browser) await browser.close().catch(() => {});
++    }
++};
++
++const renderHtml = async (browser, html, width, height, { transparent = false } = {}) => {
++    const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
++    try {
++        const page = await ctx.newPage();
++        await page.setContent(`<!doctype html><html><head><meta charset="utf-8"><style>*{box-sizing:border-box;margin:0}html,body{width:${width}px;height:${height}px;overflow:hidden;font-family:${FONT}}</style></head><body>${html}</body></html>`, { waitUntil: 'load' });
++        return await page.screenshot({ type: 'png', omitBackground: transparent });
++    } finally {
++        await ctx.close();
++    }
++};
++
++// ---------- logo loading ----------
++const readLocal = (p) => {
++    const root = process.cwd();
++    for (const candidate of [path.join(root, p), path.join(root, 'uploads', p), path.join(root, 'reseller-assets', p.replace(/^\/?reseller-assets\//, ''))]) {
++        const full = path.resolve(candidate);
++        if (full.startsWith(root + path.sep) && fs.existsSync(full) && fs.statSync(full).isFile()) return fs.readFileSync(full);
++    }
++    return null;
++};
++
++/** Accepts the logo as stored on the store profile: data URI, http(s) URL or a server path. Returns a PNG/JPEG buffer or null. */
++export const loadLogoBuffer = async (logo) => {
++    try {
++        if (!logo || typeof logo !== 'string') return null;
++        let buf = null;
++        if (logo.startsWith('data:')) {
++            buf = Buffer.from(logo.split(',')[1] || '', logo.includes(';base64') ? 'base64' : 'utf8');
++        } else if (/^https?:\/\//i.test(logo)) {
++            const res = await fetch(logo, { signal: AbortSignal.timeout(15000) });
++            if (!res.ok) return null;
++            const ab = await res.arrayBuffer();
++            if (ab.byteLength > 10 * 1024 * 1024) return null;
++            buf = Buffer.from(ab);
++        } else {
++            buf = readLocal(logo.replace(/^\.?\/+/, ''));
++        }
++        if (!buf || !buf.length) return null;
++
++        // SVG -> PNG (needs the headless browser)
++        if (buf.slice(0, 300).toString('utf8').includes('<svg')) {
++            const png = await withBrowser(async (b) => {
++                const dataUrl = 'data:image/svg+xml;base64,' + buf.toString('base64');
++                return renderHtml(b, `<div style="width:512px;height:512px;display:flex;align-items:center;justify-content:center"><img src="${dataUrl}" style="max-width:512px;max-height:512px"></div>`, 512, 512, { transparent: true });
++            });
++            return png || null;
++        }
++        await Jimp.read(buf); // must be a readable raster image
++        return buf;
++    } catch (e) {
++        console.warn('[BrandAssets] Could not load logo:', e.message);
++        return null;
++    }
++};
++
++const dataUrl = (buf) => 'data:image/png;base64,' + buf.toString('base64');
++
++// A white rounded tile with the logo (or initials) - always legible on any brand colour
++const tileHtml = (size, logoBuf, name, primary, radiusPct = 22, shadow = true) => `
++<div style="flex:none;width:${size}px;height:${size}px;border-radius:${radiusPct}%;background:#fff;display:flex;align-items:center;justify-content:center;${shadow ? 'box-shadow:0 18px 50px rgba(0,0,0,.28);' : ''}">
++${logoBuf
++        ? `<img src="${dataUrl(logoBuf)}" style="max-width:76%;max-height:76%;object-fit:contain">`
++        : `<span style="font-weight:800;font-size:${Math.round(size * 0.42)}px;color:${primary};letter-spacing:-2px">${esc(initials(name))}</span>`}
++</div>`;
++
++const gradient = (primary) => `linear-gradient(135deg, ${shade(primary, 0.12)} 0%, ${primary} 45%, ${shade(primary, -0.38)} 100%)`;
++
++// ---------- Jimp fallbacks (no browser) ----------
++const jimpCanvas = async (w, h, primary, logoBuf, maxLogo) => {
++    const hex = normalizeHex(primary).slice(1);
++    const img = new Jimp({ width: w, height: h, color: parseInt(hex + 'ff', 16) });
++    if (logoBuf) {
++        try {
++            const logo = await Jimp.read(logoBuf);
++            logo.scaleToFit({ w: maxLogo, h: maxLogo });
++            img.composite(logo, Math.round((w - logo.bitmap.width) / 2), Math.round((h - logo.bitmap.height) / 2));
++        } catch { /* keep plain colour */ }
++    }
++    return img;
++};
++
++/**
++ * Writes the brand package into outDir:
++ *  icon.png, icon-512x512.png, icon-192x192.png, maskable-icon-512x512.png,
++ *  splash.png (1080x1920), feature_graphic.png (1024x500),
++ *  ic_launcher_192.png (legacy launcher), ic_launcher_foreground_432.png (adaptive icon foreground)
++ */
++export const buildBrandPackage = async ({ appName, tagline, logoBuf, primary, outDir }) => {
++    primary = normalizeHex(primary);
++    fs.mkdirSync(outDir, { recursive: true });
++    const out = (n) => path.join(outDir, n);
++    const bg = gradient(primary);
++    const textColor = isLightColor(primary) ? '#0f172a' : '#ffffff';
++
++    const rendered = await withBrowser(async (b) => {
++        const files = {};
++        files['icon.png'] = await renderHtml(b, `<div style="width:512px;height:512px;background:${bg};display:flex;align-items:center;justify-content:center">${tileHtml(360, logoBuf, appName, primary, 24, false)}</div>`, 512, 512);
++        files['maskable-icon-512x512.png'] = await renderHtml(b, `<div style="width:512px;height:512px;background:${primary};display:flex;align-items:center;justify-content:center">${tileHtml(300, logoBuf, appName, primary, 24, false)}</div>`, 512, 512);
++        files['ic_launcher_foreground_432.png'] = await renderHtml(b, `<div style="width:432px;height:432px;display:flex;align-items:center;justify-content:center">${tileHtml(248, logoBuf, appName, primary, 24, true)}</div>`, 432, 432, { transparent: true });
++        files['splash.png'] = await renderHtml(b, `<div style="width:1080px;height:1920px;background:${bg};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:56px;color:${textColor}">
++            ${tileHtml(440, logoBuf, appName, primary, 24)}
++            <div style="font-size:84px;font-weight:800;text-align:center;padding:0 80px;letter-spacing:-1px">${esc(appName)}</div>
++            <div style="font-size:40px;opacity:.85;text-align:center;padding:0 120px">${esc(tagline)}</div></div>`, 1080, 1920);
++        files['feature_graphic.png'] = await renderHtml(b, `<div style="width:1024px;height:500px;background:${bg};display:flex;align-items:center;gap:56px;padding:0 80px;color:${textColor}">
++            ${tileHtml(280, logoBuf, appName, primary, 24)}
++            <div style="min-width:0"><div style="font-size:${appName.length > 18 ? 56 : 72}px;font-weight:800;line-height:1.05;letter-spacing:-1px">${esc(appName)}</div>
++            <div style="font-size:32px;margin-top:18px;opacity:.88;max-width:520px;line-height:1.3">${esc(tagline)}</div></div></div>`, 1024, 500);
++        return files;
++    });
++
++    if (rendered) {
++        for (const [name, buf] of Object.entries(rendered)) fs.writeFileSync(out(name), buf);
++    } else {
++        // Simple fallback without a browser
++        (await jimpCanvas(512, 512, primary, logoBuf, 340)).write(out('icon.png'));
++        (await jimpCanvas(512, 512, primary, logoBuf, 300)).write(out('maskable-icon-512x512.png'));
++        const fg = new Jimp({ width: 432, height: 432, color: 0x00000000 });
++        if (logoBuf) { try { const l = await Jimp.read(logoBuf); l.scaleToFit({ w: 248, h: 248 }); fg.composite(l, Math.round((432 - l.bitmap.width) / 2), Math.round((432 - l.bitmap.height) / 2)); } catch {} }
++        await fg.write(out('ic_launcher_foreground_432.png'));
++        (await jimpCanvas(1080, 1920, primary, logoBuf, 440)).write(out('splash.png'));
++        (await jimpCanvas(1024, 500, primary, logoBuf, 300)).write(out('feature_graphic.png'));
++    }
++
++    // Derived sizes
++    const icon = await Jimp.read(out('icon.png'));
++    await icon.clone().resize({ w: 512, h: 512 }).write(out('icon-512x512.png'));
++    await icon.clone().resize({ w: 192, h: 192 }).write(out('icon-192x192.png'));
++    await icon.clone().resize({ w: 192, h: 192 }).write(out('ic_launcher_192.png'));
++
++    return { usedBrowser: !!rendered, textOnBrandIsDark: isLightColor(primary) };
++};
++
++/**
++ * Real phone screenshots of the reseller's live storefront, composed into Play-Store-style
++ * marketing screenshots (1080x1920): headline on top, phone frame below.
++ * Returns the list of written file paths ([] when no browser or the site can't be reached).
++ */
++export const buildMarketingScreenshots = async ({ domain, appName, primary, outDir, maxShots = 4 }) => {
++    primary = normalizeHex(primary);
++    fs.mkdirSync(outDir, { recursive: true });
++    const pages = [
++        ['/', `Welcome to ${appName}`, 'Fast, simple and secure'],
++        ['/login', 'Secure sign in', 'Fingerprint login supported'],
++        ['/signup', 'Create your free account', 'Start in under a minute'],
++    ].slice(0, maxShots);
++    const textColor = isLightColor(primary) ? '#0f172a' : '#ffffff';
++
++    const written = await withBrowser(async (b) => {
++        const files = [];
++        const ctx = await b.newContext({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
++        const page = await ctx.newPage();
++        for (const [route, headline, sub] of pages) {
++            let shot;
++            try {
++                await page.goto(`https://${domain}${route}`, { waitUntil: 'networkidle', timeout: 30000 });
++                await page.waitForTimeout(1200);
++                shot = await page.screenshot({ type: 'png' });
++            } catch (e) { console.warn(`[BrandAssets] Screenshot ${route} skipped: ${e.message}`); continue; }
++            const html = `<div style="width:1080px;height:1920px;background:${gradient(primary)};color:${textColor};display:flex;flex-direction:column;align-items:center">
++                <div style="margin-top:110px;font-size:80px;font-weight:800;text-align:center;padding:0 70px;letter-spacing:-1px;line-height:1.1">${esc(headline)}</div>
++                <div style="margin-top:22px;font-size:40px;opacity:.88">${esc(sub)}</div>
++                <div style="margin-top:70px;width:736px;height:1312px;border-radius:72px;background:#0b0b0f;padding:16px;box-shadow:0 40px 90px rgba(0,0,0,.4)">
++                    <img src="${dataUrl(shot)}" style="width:704px;height:1280px;border-radius:58px;object-fit:cover;object-position:top"></div></div>`;
++            const png = await renderHtml(b, html, 1080, 1920);
++            const file = path.join(outDir, `screenshot_${files.length + 1}.png`);
++            fs.writeFileSync(file, png);
++            files.push(file);
++        }
++        await ctx.close();
++        return files;
++    });
++    return written || [];
++};
 diff --git a/services/jobQueueService.js b/services/jobQueueService.js
 index 812e627..470a944 100644
 --- a/services/jobQueueService.js
@@ -1107,9 +1642,25 @@ index 0000000..50fa957
 +    throw new Error('Could not find a free package name for this store name.');
 +};
 diff --git a/templates/android-base/app/build.gradle b/templates/android-base/app/build.gradle
-index b01c71f..f83ddb6 100644
+index b01c71f..fbfc764 100644
 --- a/templates/android-base/app/build.gradle
 +++ b/templates/android-base/app/build.gradle
+@@ -2,12 +2,12 @@ apply plugin: 'com.android.application'
+ 
+ android {
+     namespace "com.mksubdata.app"
+-    compileSdkVersion 34
+-    buildToolsVersion "36.1.0"
++    compileSdkVersion 36
++    buildToolsVersion "36.0.0"
+     defaultConfig {
+         applicationId "com.mksubdata.app"
+         minSdkVersion 24
+-        targetSdkVersion 34
++        targetSdkVersion 36
+         versionCode 1
+         versionName "1.0.0"
+     }
 @@ -18,9 +18,9 @@ android {
      signingConfigs {
          release {
@@ -1122,3 +1673,287 @@ index b01c71f..f83ddb6 100644
          }
      }
      buildTypes {
+@@ -33,9 +33,11 @@ android {
+ }
+ 
+ dependencies {
+-    implementation 'androidx.appcompat:appcompat:1.6.1'
+-    implementation 'com.google.android.material:material:1.9.0'
+-    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
++    implementation 'androidx.appcompat:appcompat:1.7.0'
++    implementation 'com.google.android.material:material:1.12.0'
++    implementation 'androidx.constraintlayout:constraintlayout:2.2.1'
+     implementation 'androidx.webkit:webkit:1.17.0'
+     implementation 'androidx.biometric:biometric:1.1.0'
++    implementation 'androidx.activity:activity:1.9.3'
++    implementation 'androidx.core:core:1.15.0'
+ }
+diff --git a/templates/android-base/app/src/main/AndroidManifest.xml b/templates/android-base/app/src/main/AndroidManifest.xml
+index 56ad332..0b8a4fc 100644
+--- a/templates/android-base/app/src/main/AndroidManifest.xml
++++ b/templates/android-base/app/src/main/AndroidManifest.xml
+@@ -5,17 +5,18 @@
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+ 
+     <application
+-        android:allowBackup="true"
+-        android:icon="@drawable/ic_launcher"
++        android:allowBackup="false"
++        android:enableOnBackInvokedCallback="true"
++        android:icon="@mipmap/ic_launcher"
+         android:label="@string/app_name"
+-        android:roundIcon="@drawable/ic_launcher"
++        android:roundIcon="@mipmap/ic_launcher_round"
+         android:supportsRtl="true"
+-        android:theme="@style/Theme.AppCompat.Light.NoActionBar"
++        android:theme="@style/AppTheme"
+         android:usesCleartextTraffic="true">
+         <activity
+             android:name="com.mksubdata.app.MainActivity"
+             android:exported="true"
+-            android:configChanges="orientation|screenSize">
++            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+diff --git a/templates/android-base/app/src/main/java/com/mksubdata/app/MainActivity.java b/templates/android-base/app/src/main/java/com/mksubdata/app/MainActivity.java
+index 73b90d9..e91b867 100644
+--- a/templates/android-base/app/src/main/java/com/mksubdata/app/MainActivity.java
++++ b/templates/android-base/app/src/main/java/com/mksubdata/app/MainActivity.java
+@@ -1,16 +1,29 @@
+ package com.mksubdata.app;
+ 
++import android.content.Intent;
++import android.graphics.Color;
++import android.net.Uri;
+ import android.os.Build;
+ import android.os.Bundle;
+ import android.util.Log;
+ import android.webkit.JavascriptInterface;
++import android.webkit.ValueCallback;
++import android.webkit.WebChromeClient;
++import android.webkit.WebResourceRequest;
+ import android.webkit.WebSettings;
+ import android.webkit.WebView;
+ import android.webkit.WebViewClient;
++import androidx.activity.EdgeToEdge;
++import androidx.activity.OnBackPressedCallback;
++import androidx.activity.result.ActivityResultLauncher;
++import androidx.activity.result.contract.ActivityResultContracts;
+ import androidx.appcompat.app.AppCompatActivity;
+ import androidx.biometric.BiometricManager;
+ import androidx.biometric.BiometricPrompt;
+ import androidx.core.content.ContextCompat;
++import androidx.core.graphics.Insets;
++import androidx.core.view.ViewCompat;
++import androidx.core.view.WindowInsetsCompat;
+ import androidx.webkit.WebSettingsCompat;
+ import androidx.webkit.WebViewFeature;
+ import android.content.pm.PackageInfo;
+@@ -21,9 +34,21 @@ import java.util.concurrent.Executor;
+ public class MainActivity extends AppCompatActivity {
+     private WebView webView;
+     private static final String TAG = "AppLaunchLog";
++    private ValueCallback<Uri[]> filePathCallback;
++
++    // File upload support for the website (e.g. KYC / receipt uploads)
++    private final ActivityResultLauncher<Intent> fileChooserLauncher = registerForActivityResult(
++            new ActivityResultContracts.StartActivityForResult(),
++            result -> {
++                if (filePathCallback == null) return;
++                Uri[] uris = WebChromeClient.FileChooserParams.parseResult(result.getResultCode(), result.getData());
++                filePathCallback.onReceiveValue(uris);
++                filePathCallback = null;
++            });
+ 
+     @Override
+     protected void onCreate(Bundle savedInstanceState) {
++        EdgeToEdge.enable(this);
+         super.onCreate(savedInstanceState);
+ 
+         try {
+@@ -48,6 +73,24 @@ public class MainActivity extends AppCompatActivity {
+ 
+             webView = new WebView(this);
+             setContentView(webView);
++            webView.setBackgroundColor(Color.TRANSPARENT);
++            // Android 15+ draws apps edge-to-edge: keep the website clear of the status bar, navigation bar, cutout and keyboard
++            ViewCompat.setOnApplyWindowInsetsListener(webView, (v, insets) -> {
++                Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
++                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
++                return WindowInsetsCompat.CONSUMED;
++            });
++            getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
++                @Override
++                public void handleOnBackPressed() {
++                    if (webView != null && webView.canGoBack()) {
++                        webView.goBack();
++                    } else {
++                        setEnabled(false);
++                        getOnBackPressedDispatcher().onBackPressed();
++                    }
++                }
++            });
+ 
+             WebSettings webSettings = webView.getSettings();
+             webSettings.setJavaScriptEnabled(true);
+@@ -77,7 +120,35 @@ public class MainActivity extends AppCompatActivity {
+             }
+ 
+             // Minimal splash fallback or webview connection handlers
++            webView.setWebChromeClient(new WebChromeClient() {
++                @Override
++                public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
++                    if (filePathCallback != null) filePathCallback.onReceiveValue(null);
++                    filePathCallback = callback;
++                    try {
++                        fileChooserLauncher.launch(params.createIntent());
++                    } catch (Exception e) {
++                        filePathCallback = null;
++                        return false;
++                    }
++                    return true;
++                }
++            });
++
+             webView.setWebViewClient(new WebViewClient() {
++                @Override
++                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
++                    Uri uri = request.getUrl();
++                    String scheme = uri.getScheme();
++                    if ("http".equals(scheme) || "https".equals(scheme)) return false;
++                    try {
++                        startActivity(new Intent(Intent.ACTION_VIEW, uri)); // tel:, mailto:, whatsapp:, etc.
++                    } catch (Exception e) {
++                        Log.w(TAG, "No app to open " + uri);
++                    }
++                    return true;
++                }
++
+                 @Override
+                 public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                     Log.e(TAG, "WebView load failure: " + description + " for URL: " + failingUrl);
+@@ -95,19 +166,6 @@ public class MainActivity extends AppCompatActivity {
+         }
+     }
+ 
+-    @Override
+-    public void onBackPressed() {
+-        try {
+-            if (webView != null && webView.canGoBack()) {
+-                webView.goBack();
+-            } else {
+-                super.onBackPressed();
+-            }
+-        } catch (Exception e) {
+-            super.onBackPressed();
+-        }
+-    }
+-
+     /**
+      * Sends the result of a native biometric attempt back into the WebView by invoking
+      * window.onBiometricResult(callbackId, success, message) -- the exact callback contract
+diff --git a/templates/android-base/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png b/templates/android-base/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..438bfdc3396409b22c9c66d7f9aa3b446f925d01
+GIT binary patch
+literal 1705
+zcmeAS@N?(olHy`uVBq!ia0y~yVB7%09Be?56MhC-3=C`qo-U3d6?5KRHRNS5;5o42
+zlltAF8^*4i1fQJNVPHA?o`InvF@ZrvQi8#gjm=?FBjbdWQSNAHj3$QByf9i6jFyBX
+bmxSzLtZo)wk*}8ks~`qXS3j3^P6<r_$FF}}
+
+literal 0
+HcmV?d00001
+
+diff --git a/templates/android-base/app/src/main/res/drawable/ic_launcher.png b/templates/android-base/app/src/main/res/drawable/ic_launcher.png
+deleted file mode 100644
+index e69de29..0000000
+diff --git a/templates/android-base/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml b/templates/android-base/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+new file mode 100644
+index 0000000..0b0d585
+--- /dev/null
++++ b/templates/android-base/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
++    <background android:drawable="@color/ic_launcher_background"/>
++    <foreground android:drawable="@drawable/ic_launcher_foreground"/>
++    <monochrome android:drawable="@drawable/ic_launcher_foreground"/>
++</adaptive-icon>
+diff --git a/templates/android-base/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml b/templates/android-base/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+new file mode 100644
+index 0000000..0b0d585
+--- /dev/null
++++ b/templates/android-base/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
++    <background android:drawable="@color/ic_launcher_background"/>
++    <foreground android:drawable="@drawable/ic_launcher_foreground"/>
++    <monochrome android:drawable="@drawable/ic_launcher_foreground"/>
++</adaptive-icon>
+diff --git a/templates/android-base/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png b/templates/android-base/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..f59c0831009546d36255b3ab87c3ad249d46ce11
+GIT binary patch
+literal 593
+zcmeAS@N?(olHy`uVBq!ia0vp^2SAvE4M+yv$zf+;V3P23aSW-L^Y*eLBZGp#fdl%^
+zMvsJ<k`&4w{W+8Nws>Jy9s2=)HifecOC%dim?xw$T;g$<#pq$okU1(ij05Brv!$cS
+V!dDNTEdVAJ22WQ%mvv4FO#mPEtMC8-
+
+literal 0
+HcmV?d00001
+
+diff --git a/templates/android-base/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png b/templates/android-base/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..f59c0831009546d36255b3ab87c3ad249d46ce11
+GIT binary patch
+literal 593
+zcmeAS@N?(olHy`uVBq!ia0vp^2SAvE4M+yv$zf+;V3P23aSW-L^Y*eLBZGp#fdl%^
+zMvsJ<k`&4w{W+8Nws>Jy9s2=)HifecOC%dim?xw$T;g$<#pq$okU1(ij05Brv!$cS
+V!dDNTEdVAJ22WQ%mvv4FO#mPEtMC8-
+
+literal 0
+HcmV?d00001
+
+diff --git a/templates/android-base/app/src/main/res/values/colors.xml b/templates/android-base/app/src/main/res/values/colors.xml
+new file mode 100644
+index 0000000..25bbd43
+--- /dev/null
++++ b/templates/android-base/app/src/main/res/values/colors.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <color name="brand">#2563EB</color>
++    <color name="ic_launcher_background">#2563EB</color>
++</resources>
+diff --git a/templates/android-base/app/src/main/res/values/styles.xml b/templates/android-base/app/src/main/res/values/styles.xml
+new file mode 100644
+index 0000000..e89a84d
+--- /dev/null
++++ b/templates/android-base/app/src/main/res/values/styles.xml
+@@ -0,0 +1,11 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <style name="AppTheme" parent="Theme.AppCompat.Light.NoActionBar">
++        <item name="android:windowBackground">@color/brand</item>
++        <item name="colorPrimary">@color/brand</item>
++        <item name="colorPrimaryDark">@color/brand</item>
++        <item name="android:statusBarColor">@android:color/transparent</item>
++        <item name="android:navigationBarColor">@android:color/transparent</item>
++        <item name="android:windowLightStatusBar">false</item>
++    </style>
++</resources>
+diff --git a/templates/android-base/build.gradle b/templates/android-base/build.gradle
+index df4514e..b2fc812 100644
+--- a/templates/android-base/build.gradle
++++ b/templates/android-base/build.gradle
+@@ -4,7 +4,7 @@ buildscript {
+         mavenCentral()
+     }
+     dependencies {
+-        classpath 'com.android.tools.build:gradle:8.2.2'
++        classpath 'com.android.tools.build:gradle:8.9.1'
+     }
+ }
+ 
