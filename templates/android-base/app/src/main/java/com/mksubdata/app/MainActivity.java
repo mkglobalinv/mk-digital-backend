@@ -6,6 +6,17 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.content.res.ColorStateList;
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -35,6 +46,10 @@ public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private static final String TAG = "AppLaunchLog";
     private ValueCallback<Uri[]> filePathCallback;
+    private FrameLayout rootLayout;
+    private View splashView;
+    private boolean splashHidden = false;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     // File upload support for the website (e.g. KYC / receipt uploads)
     private final ActivityResultLauncher<Intent> fileChooserLauncher = registerForActivityResult(
@@ -72,12 +87,16 @@ public class MainActivity extends AppCompatActivity {
             Log.i(TAG, "[Biometric Diagnostic] WebAuthn support level (WebViewFeature.WEB_AUTHENTICATION): " + hasWebAuthn);
 
             webView = new WebView(this);
-            setContentView(webView);
-            webView.setBackgroundColor(Color.TRANSPARENT);
+            rootLayout = new FrameLayout(this);
+            rootLayout.setBackgroundColor(ContextCompat.getColor(this, R.color.brand));
+            rootLayout.addView(webView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            buildSplash();
+            setContentView(rootLayout);
+            webView.setBackgroundColor(Color.WHITE);
             // Android 15+ draws apps edge-to-edge: keep the website clear of the status bar, navigation bar, cutout and keyboard
-            ViewCompat.setOnApplyWindowInsetsListener(webView, (v, insets) -> {
+            ViewCompat.setOnApplyWindowInsetsListener(rootLayout, (v, insets) -> {
                 Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                webView.setPadding(bars.left, bars.top, bars.right, bars.bottom);
                 return WindowInsetsCompat.CONSUMED;
             });
             getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -122,6 +141,11 @@ public class MainActivity extends AppCompatActivity {
             // Minimal splash fallback or webview connection handlers
             webView.setWebChromeClient(new WebChromeClient() {
                 @Override
+                public void onProgressChanged(WebView view, int newProgress) {
+                    if (newProgress >= 85) hideSplash();
+                }
+
+                @Override
                 public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                     if (filePathCallback != null) filePathCallback.onReceiveValue(null);
                     filePathCallback = callback;
@@ -150,6 +174,11 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 @Override
+                public void onPageFinished(WebView view, String url) {
+                    hideSplash();
+                }
+
+                @Override
                 public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
                     Log.e(TAG, "WebView load failure: " + error.getDescription() + " for URL: " + request.getUrl());
                     if (request.isForMainFrame()) showOfflinePage(view, request.getUrl().toString());
@@ -167,13 +196,64 @@ public class MainActivity extends AppCompatActivity {
             // URL will be injected here by the build script
             String appUrl = "https://mksubdata.com";
             Log.i(TAG, "Targeting production destination: " + appUrl);
+            mainHandler.postDelayed(this::hideSplash, 15000); // never trap the user on the welcome screen
             webView.loadUrl(appUrl);
         } catch (Exception e) {
             Log.e(TAG, "Critical error caught during startup UI construction: " + e.getMessage(), e);
         }
     }
 
+    // Branded welcome screen shown while the store loads (logo + name + spinner), then fades away
+    private void buildSplash() {
+        int brand = ContextCompat.getColor(this, R.color.brand);
+        int fg = ContextCompat.getColor(this, R.color.splash_text);
+        float d = getResources().getDisplayMetrics().density;
+
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(brand);
+        overlay.setClickable(true);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams colLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        overlay.addView(col, colLp);
+
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_launcher_foreground);
+        logo.setAdjustViewBounds(true);
+        col.addView(logo, new LinearLayout.LayoutParams((int) (210 * d), (int) (210 * d)));
+
+        TextView name = new TextView(this);
+        name.setText(R.string.app_name);
+        name.setTextColor(fg);
+        name.setTextSize(24);
+        name.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        name.setGravity(Gravity.CENTER);
+        name.setPadding((int) (24 * d), 0, (int) (24 * d), 0);
+        col.addView(name);
+
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminate(true);
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(fg));
+        FrameLayout.LayoutParams spLp = new FrameLayout.LayoutParams((int) (36 * d), (int) (36 * d), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        spLp.bottomMargin = (int) (96 * d);
+        overlay.addView(spinner, spLp);
+
+        splashView = overlay;
+        rootLayout.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void hideSplash() {
+        if (splashHidden || splashView == null) return;
+        splashHidden = true;
+        splashView.animate().alpha(0f).setDuration(300).withEndAction(() -> {
+            if (rootLayout != null) rootLayout.removeView(splashView);
+        }).start();
+    }
+
     private void showOfflinePage(WebView view, String url) {
+        hideSplash();
         String html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
                 + "<body style='margin:0;font-family:sans-serif;background:#fff;color:#111;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center'>"
                 + "<div style='padding:28px'><h2 style='margin:0 0 8px'>Can't connect right now</h2>"

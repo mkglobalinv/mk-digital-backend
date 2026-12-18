@@ -267,7 +267,7 @@ export const generateAppAssets = async (user, jobId = null) => {
                 fs.copyFileSync(path.join(userAssetsDir, 'ic_launcher_192.png'), path.join(resDir, 'mipmap-xxxhdpi', 'ic_launcher.png'));
                 fs.copyFileSync(path.join(userAssetsDir, 'ic_launcher_192.png'), path.join(resDir, 'mipmap-xxxhdpi', 'ic_launcher_round.png'));
                 fs.copyFileSync(path.join(userAssetsDir, 'ic_launcher_foreground_432.png'), path.join(resDir, 'drawable-nodpi', 'ic_launcher_foreground.png'));
-                fs.writeFileSync(path.join(resDir, 'values', 'colors.xml'), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="brand">${primaryColor}</color>\n    <color name="ic_launcher_background">${primaryColor}</color>\n</resources>\n`);
+                fs.writeFileSync(path.join(resDir, 'values', 'colors.xml'), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="brand">${primaryColor}</color>\n    <color name="ic_launcher_background">${primaryColor}</color>\n    <color name="splash_text">${isLightColor(primaryColor) ? '#111827' : '#FFFFFF'}</color>\n</resources>\n`);
                 if (isLightColor(primaryColor)) {
                     const stylesPath = path.join(resDir, 'values', 'styles.xml');
                     fs.writeFileSync(stylesPath, fs.readFileSync(stylesPath, 'utf8').replace('name="android:windowLightStatusBar">false', 'name="android:windowLightStatusBar">true'));
