@@ -12,6 +12,7 @@ import { ensureSigningKey } from './appSigningService.js';
 import { buildBrandPackage, buildMarketingScreenshots, loadLogoBuffer, normalizeHex, isLightColor } from './brandAssetService.js';
 import { generateStoreDocs } from './appDocsService.js';
 import { execFile } from 'child_process';
+import tls from 'tls';
 
 export const APP_BUILDS_DIR = process.env.APP_BUILDS_DIR || path.join(process.cwd(), 'app-builds');
 
@@ -28,6 +29,28 @@ export const REQUIRED_PWA_ASSETS = [
     'maskable-icon-512x512.png',
     'manifest.json'
 ];
+
+// An app's built-in browser refuses sites with an invalid HTTPS certificate (Chrome lets you click past the warning,
+// the app does not and shows a blank screen). Make sure the store address has a valid certificate before building.
+const hasValidHttps = (host) => new Promise((resolve) => {
+    const sock = tls.connect({ host, port: 443, servername: host, rejectUnauthorized: true, timeout: 10000 }, () => { sock.end(); resolve(true); });
+    sock.on('error', () => resolve(false));
+    sock.on('timeout', () => { sock.destroy(); resolve(false); });
+});
+const runDomainTool = (args) => new Promise((resolve) => {
+    execFile('9jasub-domainctl', args, { timeout: 240000 }, (err, stdout, stderr) => resolve({ err, out: `${stdout || ''}${stderr || ''}` }));
+});
+export const ensureTenantHttps = async (domain, log = () => {}) => {
+    if (await hasValidHttps(domain)) return;
+    log(`Securing ${domain} with HTTPS...`);
+    await runDomainTool(['prepare', domain]);
+    const r = await runDomainTool(['issue', domain]);
+    await new Promise(res => setTimeout(res, 4000));
+    if (!(await hasValidHttps(domain))) {
+        console.error('[AssetGen] HTTPS setup output:', r.out.slice(-600));
+        throw new Error(`Your store address ${domain} does not have a valid HTTPS certificate yet, so the app would open blank. Ask the platform admin to connect this address (Admin > Domains), then press Retry Build.`);
+    }
+};
 
 export const generateAppAssets = async (user, jobId = null) => {
     const updateJob = async (stage, pct, log = null) => {
@@ -85,6 +108,10 @@ export const generateAppAssets = async (user, jobId = null) => {
 
         const primaryColor = normalizeHex(appColors?.primary || user.branding?.primaryColor);
         const tenantDomain = user.customDomain ? user.customDomain : (user.subdomain ? `${user.subdomain}.9jasub.com` : 'app.9jasub.com');
+        if (process.env.ENABLE_EXPERIMENTAL_NATIVE_GRADLE === 'true') {
+            await updateJob("Checking store address", 12, "Checking that your store address has secure HTTPS...");
+            await ensureTenantHttps(tenantDomain, (m) => console.log('[AssetGen]', m));
+        }
         const tagline = user.branding?.tagline || appSettings.tagline || 'Airtime, data & bill payments made easy';
 
         // Everything below is generated from the store's own name, logo and colour - the reseller uploads nothing extra.

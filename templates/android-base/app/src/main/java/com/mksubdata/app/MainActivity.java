@@ -150,9 +150,16 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 @Override
-                public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
-                    Log.e(TAG, "WebView load failure: " + description + " for URL: " + failingUrl);
-                    super.onReceivedError(view, errorCode, description, failingUrl);
+                public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
+                    Log.e(TAG, "WebView load failure: " + error.getDescription() + " for URL: " + request.getUrl());
+                    if (request.isForMainFrame()) showOfflinePage(view, request.getUrl().toString());
+                }
+
+                @Override
+                public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler, android.net.http.SslError error) {
+                    handler.cancel(); // never bypass certificate errors
+                    Log.e(TAG, "SSL error: " + error);
+                    showOfflinePage(view, error.getUrl());
                 }
             });
 
@@ -164,6 +171,16 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {
             Log.e(TAG, "Critical error caught during startup UI construction: " + e.getMessage(), e);
         }
+    }
+
+    private void showOfflinePage(WebView view, String url) {
+        String html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
+                + "<body style='margin:0;font-family:sans-serif;background:#fff;color:#111;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center'>"
+                + "<div style='padding:28px'><h2 style='margin:0 0 8px'>Can't connect right now</h2>"
+                + "<p style='color:#555;margin:0 0 20px'>Please check your internet connection and try again.</p>"
+                + "<a href='" + (url == null ? "" : url.replace("'", "")) + "' style='display:inline-block;padding:12px 28px;border-radius:12px;background:#10B981;color:#fff;text-decoration:none;font-weight:600'>Try again</a>"
+                + "</div></body></html>";
+        view.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
     }
 
     /**

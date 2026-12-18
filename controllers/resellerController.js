@@ -1855,11 +1855,13 @@ const sendAppArtifact = async (userId, kind, res, onReady) => {
         const dir = path.join(APP_BUILDS_DIR, String(user._id), `v${versionCode}`);
 
         let file, downloadName;
+        // The build names files after the store; look them up by type so a renamed store can never break downloads
+        const findIn = (test) => (fs.existsSync(dir) ? fs.readdirSync(dir).find(test) : null);
         if (ARTIFACT_KINDS[kind]) {
-            downloadName = `${brand}${ARTIFACT_KINDS[kind]}`;
+            downloadName = findIn(f => f.endsWith(ARTIFACT_KINDS[kind])) || `${brand}${ARTIFACT_KINDS[kind]}`;
             file = path.join(dir, downloadName);
         } else if (kind === 'package') {
-            downloadName = `${brand}-playstore-package-v${versionCode}.zip`;
+            downloadName = findIn(f => f.includes('-playstore-package-v') && f.endsWith('.zip')) || `${brand}-playstore-package-v${versionCode}.zip`;
             file = path.join(dir, downloadName);
         } else if (kind === 'docs') {
             downloadName = `${brand}-documents-v${versionCode}.zip`;
