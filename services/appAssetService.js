@@ -353,8 +353,10 @@ export const generateAppAssets = async (user, jobId = null) => {
             try {
                 apkUrl = await uploadBufferToSupabase(apkBuffer, `${brandName}-release.apk`, 'application/vnd.android.package-archive');
             } catch (uploadErr) {
-                console.error("[AssetGen] Supabase APK upload failed:", uploadErr);
-                throw new Error("Supabase APK upload failed: " + uploadErr.message);
+                console.error("[AssetGen] Supabase APK upload failed:", uploadErr?.message || uploadErr);
+                // Native builds are kept privately on this server, so cloud upload is optional there.
+                if (!aabInfo) throw new Error("Supabase APK upload failed: " + uploadErr.message);
+                apkUrl = '/api/reseller/app-build/download/apk';
             }
         } else {
             console.error(`[AssetGen] APK file not found at ${targetApk}`);
