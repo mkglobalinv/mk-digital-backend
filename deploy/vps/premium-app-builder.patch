@@ -1,0 +1,814 @@
+diff --git a/.gitignore b/.gitignore
+index 89064be..ff9535f 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -51,3 +51,9 @@ LATEST_OTP.txt
+ ag-stop-probe.json
+ *.jks
+ *.keystore
++
++# App signing keys and build output (never commit)
++*.jks
++*.keystore
++app-keys/
++app-builds/
+diff --git a/controllers/resellerController.js b/controllers/resellerController.js
+index 90b04d8..37a0719 100644
+--- a/controllers/resellerController.js
++++ b/controllers/resellerController.js
+@@ -13,6 +13,9 @@ import AppRequest from "../models/AppRequest.js";
+ import CustomDomainRequest from "../models/CustomDomainRequest.js";
+ import Content from "../models/Content.js";
+ import { jobQueue } from "../services/jobQueueService.js";
++import fs from "fs";
++import path from "path";
++import { APP_BUILDS_DIR } from "../services/appAssetService.js";
+ import socketService from "../services/socketService.js";
+ import { getAnalyticsFromSupabase } from "../services/supabaseAnalytics.js";
+ import { insertLedgerEntry } from "../services/supabaseLedger.js";
+@@ -1037,8 +1040,8 @@ export const saveAppSettings = async (req, res) => {
+         const user = await User.findById(req.user.id);
+         
+         // Feature gate
+-        if (!user.features?.apk_generation && user.role !== 'admin') {
+-            return res.status(403).json({ message: "APK generation is an advanced feature. Please activate Website Hosting & Maintenance." });
++        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
++            return res.status(403).json({ message: "Mobile app building is a Premium reseller feature.", upgradeRequired: true });
+         }
+ 
+         // Clean and update settings
+@@ -1190,8 +1193,8 @@ export const getBuildHistory = async (req, res) => {
+ export const submitAppRequest = async (req, res) => {
+     try {
+         const user = await User.findById(req.user.id);
+-        if (!user.features?.apk_generation && user.role !== 'admin') {
+-            return res.status(403).json({ message: "Mobile App generation is an Advanced Business feature. Please activate Website Hosting & Maintenance." });
++        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
++            return res.status(403).json({ message: "Mobile app building is a Premium reseller feature.", upgradeRequired: true });
+         }
+ 
+         const { appName, logo, primaryColor, accentColor, splashScreen, supportEmail, notes } = req.body;
+@@ -1208,7 +1211,8 @@ export const submitAppRequest = async (req, res) => {
+ 
+         // Hybrid Managed Studio Precomputed Properties
+         const cleanAppNameStr = (appName || 'app').toLowerCase().replace(/[^a-z0-9]/g, '');
+-        const computedPackageName = `com.${cleanAppNameStr || 'app'}.app`;
++        // The package name must never change after the first Play Store upload, so reuse it once set
++        const computedPackageName = user.appSettings?.packageName || `com.ninejasub.${cleanAppNameStr || 'app'}`;
+         const computedAppUrl = `https://${user.subdomain || cleanAppNameStr || 'app'}.9jasub.com`;
+         
+         const computedManifest = {
+@@ -1296,14 +1300,34 @@ export const submitAppRequest = async (req, res) => {
+         await user.save();
+ 
+         // Emit socket updates to dashboard
++        // Premium auto-build: start generating APK + AAB + Play Store documents right away
++        let jobId = null;
++        try {
++            user.appSettings.packageName = computedPackageName;
++            const job = await jobQueue.enqueueJob(user._id, appName, computedPackageName);
++            jobId = job._id;
++            user.appSettings.lastBuildJob = job._id;
++            user.appSettings.managedStatus = 'Generating...';
++            user.markModified('appSettings');
++            await user.save();
++            request.status = 'Generating...';
++            request.adminNotes = 'Automatic build started.';
++            await request.save();
++        } catch (buildErr) {
++            console.error("[SubmitAppRequest] Could not queue automatic build:", buildErr.message);
++        }
++
+         socketService.emitAppBuildStatus(user._id, {
+-            status: 'Pending Review',
++            status: request.status,
+             appName: request.appName
+         });
+ 
+         res.json({
+             status: 'success',
+-            message: 'App request submitted successfully. Our team will review your application.',
++            message: jobId
++                ? 'Your app is being built automatically. This usually takes a few minutes.'
++                : 'App request saved. The automatic build could not start; please press Retry Build.',
++            jobId,
+             request
+         });
+     } catch (err) {
+@@ -1795,3 +1819,57 @@ export const toggleManualService = async (req, res) => {
+         return res.status(500).json({ status: 'error', message: 'Internal Server Error' });
+     }
+ };
++
++
++// --- PREMIUM: authenticated download of the latest APK / AAB / Play Store documents ---
++const ARTIFACT_KINDS = { apk: '-release.apk', aab: '-release.aab' };
++
++export const downloadAppArtifact = async (req, res) => {
++    try {
++        const kind = req.params.kind;
++        const user = await User.findById(req.user.id);
++        if (!user) return res.status(404).json({ message: "Account not found." });
++        if (user.resellerTier !== 'premium' && user.role !== 'admin') {
++            return res.status(403).json({ message: "Premium Feature Required", upgradeRequired: true });
++        }
++        const ga = user.appSettings?.generatedAssets;
++        const versionCode = Number(ga?.versionCode);
++        if (!ga?.isReady || !Number.isInteger(versionCode) || versionCode < 1) {
++            return res.status(404).json({ message: "No completed build yet. Start a build first." });
++        }
++        const brand = String(user.appSettings?.appName || user.branding?.siteName || 'app').toLowerCase().replace(/[^a-z0-9]/g, '');
++        const dir = path.join(APP_BUILDS_DIR, String(user._id), `v${versionCode}`);
++
++        let file, downloadName;
++        if (ARTIFACT_KINDS[kind]) {
++            downloadName = `${brand}${ARTIFACT_KINDS[kind]}`;
++            file = path.join(dir, downloadName);
++        } else if (kind === 'package') {
++            downloadName = `${brand}-playstore-package-v${versionCode}.zip`;
++            file = path.join(dir, downloadName);
++        } else if (kind === 'docs') {
++            downloadName = `${brand}-documents-v${versionCode}.zip`;
++            file = path.join(dir, downloadName);
++            if (!fs.existsSync(file)) {
++                const archiverModule = await import('archiver');
++                const ZipArchive = archiverModule.ZipArchive || archiverModule.default?.ZipArchive;
++                const docsDir = path.join(dir, 'documents');
++                if (!fs.existsSync(docsDir)) return res.status(404).json({ message: "Documents not found for this build." });
++                await new Promise((resolve, reject) => {
++                    const out = fs.createWriteStream(file);
++                    const zip = new ZipArchive({ zlib: { level: 9 } });
++                    out.on('close', resolve); zip.on('error', reject); zip.pipe(out);
++                    zip.directory(docsDir, false);
++                    zip.finalize();
++                });
++            }
++        } else {
++            return res.status(400).json({ message: "Unknown file type. Use apk, aab, docs or package." });
++        }
++        if (!fs.existsSync(file)) return res.status(404).json({ message: "File not found. Please rebuild your app." });
++        res.download(file, downloadName);
++    } catch (err) {
++        console.error("[DownloadAppArtifact Error]", err);
++        res.status(500).json({ message: "Download failed." });
++    }
++};
+diff --git a/deploy/vps/install-android-toolchain.sh b/deploy/vps/install-android-toolchain.sh
+new file mode 100644
+index 0000000..cf93cec
+--- /dev/null
++++ b/deploy/vps/install-android-toolchain.sh
+@@ -0,0 +1,34 @@
++#!/usr/bin/env bash
++# One-time: installs Java 17, Gradle and the Android SDK so the server can build reseller APK + AAB files.
++# Usage (as root): bash install-android-toolchain.sh
++set -euo pipefail
++SDK=/opt/android-sdk
++GRADLE_VER=8.5
++CMDLINE_ZIP=commandlinetools-linux-11076708_latest.zip
++
++apt-get update -y
++apt-get install -y openjdk-17-jdk-headless unzip curl
++
++if [ ! -d /opt/gradle-$GRADLE_VER ]; then
++  curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-$GRADLE_VER-bin.zip
++  unzip -q /tmp/gradle.zip -d /opt && rm /tmp/gradle.zip
++fi
++ln -sf /opt/gradle-$GRADLE_VER/bin/gradle /usr/local/bin/gradle
++
++if [ ! -x $SDK/cmdline-tools/latest/bin/sdkmanager ]; then
++  mkdir -p $SDK/cmdline-tools
++  curl -fsSL -o /tmp/cmdtools.zip https://dl.google.com/android/repository/$CMDLINE_ZIP
++  unzip -q /tmp/cmdtools.zip -d $SDK/cmdline-tools && mv $SDK/cmdline-tools/cmdline-tools $SDK/cmdline-tools/latest && rm /tmp/cmdtools.zip
++fi
++export ANDROID_HOME=$SDK
++yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
++$SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
++
++echo
++echo "Toolchain installed. Add these lines to the backend .env, then restart the backend:"
++echo "  ENABLE_EXPERIMENTAL_NATIVE_GRADLE=true"
++echo "  ANDROID_HOME=$SDK"
++echo "  ANDROID_BUILD_TOOLS=34.0.0"
++echo "  GRADLE_BIN=/usr/local/bin/gradle"
++echo "  APP_KEY_SECRET=$(openssl rand -hex 32)   # keep this value safe and backed up"
++java -version 2>&1 | head -1; gradle -v | grep Gradle
+diff --git a/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx b/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx
+index 5dc31f2..2de90c2 100644
+--- a/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx
++++ b/mk-vtu-frontend/src/reseller/pages/ResellerApp.jsx
+@@ -3,7 +3,7 @@ import {
+     Smartphone, Upload, CheckCircle, AlertTriangle, Shield, 
+     Palette, Save, ChevronRight, ChevronLeft, Crown,
+     Sparkles, Rocket, Clock, Download, Share2, HelpCircle,
+-    Check, Loader2, Info, ArrowRight, Layers, Wifi, Zap
++    Check, Loader2, Info, ArrowRight, Layers, Wifi, Zap, RefreshCw
+ } from 'lucide-react';
+ import { io } from "socket.io-client";
+ import API from '../../api';
+@@ -63,6 +63,7 @@ const ResellerApp = ({ user, refreshUser }) => {
+                     status: data.status,
+                     apkUrl: data.apkUrl || prev?.apkUrl,
+                     apkFileSize: data.apkFileSize || prev?.apkFileSize,
++                    aabUrl: data.aabUrl || prev?.aabUrl,
+                     deliveryDate: data.deliveryDate || prev?.deliveryDate
+                 }));
+             }
+@@ -205,7 +206,22 @@ const ResellerApp = ({ user, refreshUser }) => {
+         }
+     };
+ 
+-    const isEnabled = user?.features?.apk_generation;
++    const isEnabled = user?.resellerTier === 'premium' || user?.role === 'admin';
++
++    const downloadArtifact = async (kind) => {
++        setMsg({ type: '', text: '' });
++        try {
++            const res = await API.get(`/api/reseller/app-build/download/${kind}`, { responseType: 'blob' });
++            const cd = res.headers?.['content-disposition'] || '';
++            const name = (cd.match(/filename="?([^";]+)"?/) || [])[1] || `app-${kind}`;
++            const url = window.URL.createObjectURL(res.data);
++            const a = document.createElement('a');
++            a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
++            window.URL.revokeObjectURL(url);
++        } catch (err) {
++            setMsg({ type: 'error', text: 'Download failed. Please rebuild your app and try again.' });
++        }
++    };
+ 
+     // Feature Check
+     if (!isEnabled) {
+@@ -261,8 +277,8 @@ const ResellerApp = ({ user, refreshUser }) => {
+         { title: "Your Mobile App is Ready", desc: "Ready" }
+     ];
+ 
+-    const isSuccessStatus = currentStatus === 'Ready';
+-    const isErrorStatus = currentStatus === 'Revision Required';
++    const isSuccessStatus = ['Ready', 'APK Ready', 'Ready for Delivery', 'Delivered'].includes(currentStatus);
++    const isErrorStatus = ['Revision Required', 'Build Failed', 'Failed Build'].includes(currentStatus);
+ 
+     const getStatusMessage = (status) => {
+         if (status === 'Pending Review') return 'App Request Submitted';
+@@ -711,6 +727,20 @@ const ResellerApp = ({ user, refreshUser }) => {
+                                             </a>
+                                         )}
+  
++                                        {requestData.aabUrl && (
++                                            <>
++                                                <button className="primary-dl-btn" onClick={() => downloadArtifact('aab')}>
++                                                    <Download size={18} /> Download Play Store Bundle (AAB)
++                                                </button>
++                                                <button className="secondary-share-btn" onClick={() => downloadArtifact('docs')}>
++                                                    <Download size={16} /> Download Play Store Documents
++                                                </button>
++                                                <button className="secondary-share-btn" onClick={() => downloadArtifact('package')}>
++                                                    <Download size={16} /> Download Full Package (ZIP)
++                                                </button>
++                                            </>
++                                        )}
++
+                                         <button 
+                                             className="secondary-share-btn"
+                                             onClick={() => {
+@@ -738,6 +768,9 @@ const ResellerApp = ({ user, refreshUser }) => {
+                                             <strong>Admin Feedback:</strong> {requestData.adminNotes}
+                                         </div>
+                                     )}
++                                    <button className="primary-dl-btn" onClick={handleRetryBuild} disabled={loading} style={{ marginTop: '12px' }}>
++                                        <RefreshCw size={16} /> {loading ? 'Starting...' : 'Retry Build'}
++                                    </button>
+                                 </div>
+                             )}
+ 
+diff --git a/models/AppBuildJob.js b/models/AppBuildJob.js
+index 4bf5314..a68f630 100644
+--- a/models/AppBuildJob.js
++++ b/models/AppBuildJob.js
+@@ -29,7 +29,13 @@ const appBuildJobSchema = new mongoose.Schema({
+     splashUrl: String,
+     featureGraphicUrl: String,
+     screenshots: [String],
+-    manifestUrl: String
++    manifestUrl: String,
++    aabUrl: String,
++    docsUrl: String,
++    packageZipUrl: String,
++    aabFileSize: String,
++    versionCode: Number,
++    versionName: String
+   },
+   manifestPath: { type: String }, // Relative path to manifest.json
+   buildType: { type: String, default: 'PWA' },
+diff --git a/models/AppSigningKey.js b/models/AppSigningKey.js
+new file mode 100644
+index 0000000..d14618d
+--- /dev/null
++++ b/models/AppSigningKey.js
+@@ -0,0 +1,13 @@
++import mongoose from "mongoose";
++
++// One upload keystore per reseller app. The keystore file lives on the server
++// (never in git, never in a public folder); only its encrypted password is stored here.
++const appSigningKeySchema = new mongoose.Schema({
++  resellerId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, unique: true },
++  alias: { type: String, required: true },
++  encryptedPassword: { type: String, required: true, select: false },
++  sha256Fingerprint: { type: String },
++  createdForPackage: { type: String }
++}, { timestamps: true });
++
++export default mongoose.model("AppSigningKey", appSigningKeySchema);
+diff --git a/routes/resellerRoutes.js b/routes/resellerRoutes.js
+index 4fcffb5..9f122b2 100644
+--- a/routes/resellerRoutes.js
++++ b/routes/resellerRoutes.js
+@@ -17,6 +17,7 @@ import {
+     triggerAssetRegeneration,
+     getBuildStatus,
+     getBuildHistory,
++    downloadAppArtifact,
+     submitAppRequest,
+     getAppRequest,
+     submitDomainRequest,
+@@ -90,6 +91,8 @@ router.get("/app-status", restrictToPremium, getAppStatus);
+ router.post("/generate-assets", restrictToPremium, triggerAssetRegeneration);
+ router.get("/build-status", restrictToPremium, getBuildStatus);
+ router.get("/build-history", restrictToPremium, getBuildHistory);
++router.post("/app-build", restrictToPremium, triggerAssetRegeneration);
++router.get("/app-build/download/:kind", restrictToPremium, downloadAppArtifact);
+ 
+ // Upgrade logic (Available to all resellers)
+ router.get("/premium-pricing", getPremiumPricing);
+@@ -99,8 +102,8 @@ router.post("/seen-welcome", restrictToBasicOrPremium, seenWelcomeBanner);
+ router.post("/seen-business-guide", restrictToBasicOrPremium, seenBusinessGuide);
+ 
+ // Managed Operations (Available to all resellers, but specific features gated inside)
+-router.post("/app-request", restrictToBasicOrPremium, submitAppRequest);
+-router.get("/app-request", restrictToBasicOrPremium, getAppRequest);
++router.post("/app-request", restrictToPremium, submitAppRequest);
++router.get("/app-request", restrictToPremium, getAppRequest);
+ router.post("/domain-request", restrictToBasicOrPremium, submitDomainRequest);
+ router.get("/domain-request", restrictToBasicOrPremium, getDomainRequest);
+ 
+diff --git a/scripts/build_main_jasub_apk.cjs b/scripts/build_main_jasub_apk.cjs
+index a8baada..677f5d3 100644
+--- a/scripts/build_main_jasub_apk.cjs
++++ b/scripts/build_main_jasub_apk.cjs
+@@ -38,9 +38,11 @@ async function buildMainAppAPK() {
+     let gradle = fs.readFileSync(gradlePath, 'utf8');
+     gradle = gradle.replace(/applicationId\s+"com\.mksubdata\.app"/, 'applicationId "com.jasub.app"');
+     gradle = gradle.replace(/storeFile\s+file\(['"]KEYSTORE_PATH_PLACEHOLDER['"]\)/, `storeFile file('${KEYSTORE_GRADLE_PATH}')`);
+-    gradle = gradle.replace(/storePassword\s+'mksubdata2024'/, `storePassword 'jasub_prod_2026'`);
++    const KS_PASS = process.env.JASUB_KEYSTORE_PASSWORD;
++    if (!KS_PASS) { console.error("ERROR: set JASUB_KEYSTORE_PASSWORD in the environment."); process.exit(1); }
++    gradle = gradle.replace(/storePassword\s+'.*?'/, `storePassword '${KS_PASS}'`);
+     gradle = gradle.replace(/keyAlias\s+'reseller_alias'/, `keyAlias 'jasub_main'`);
+-    gradle = gradle.replace(/keyPassword\s+'mksubdata2024'/, `keyPassword 'jasub_prod_2026'`);
++    gradle = gradle.replace(/keyPassword\s+'.*?'/, `keyPassword '${KS_PASS}'`);
+     fs.writeFileSync(gradlePath, gradle);
+ 
+     // Generate ic_launcher.png
+diff --git a/services/appAssetService.js b/services/appAssetService.js
+index ea16b85..5c3b4dc 100644
+--- a/services/appAssetService.js
++++ b/services/appAssetService.js
+@@ -8,6 +8,11 @@ import socketService from './socketService.js';
+ import os from 'os';
+ import AppRequest from '../models/AppRequest.js';
+ import { uploadBufferToSupabase } from './supabaseStorage.js';
++import { ensureSigningKey } from './appSigningService.js';
++import { generateStoreDocs } from './appDocsService.js';
++import { execFile } from 'child_process';
++
++export const APP_BUILDS_DIR = process.env.APP_BUILDS_DIR || path.join(process.cwd(), 'app-builds');
+ 
+ const ASSETS_DIR = path.join(process.cwd(), 'reseller-assets');
+ 
+@@ -44,6 +49,7 @@ export const generateAppAssets = async (user, jobId = null) => {
+     };
+ 
+     const startTime = Date.now();
++    let aabInfo = null;
+     try {
+         await updateJob("Preparing Branding Assets", 10, "Starting App Branding Engine...");
+         let job = null;
+@@ -262,6 +268,7 @@ export const generateAppAssets = async (user, jobId = null) => {
+         if (process.env.ENABLE_EXPERIMENTAL_NATIVE_GRADLE === 'true') {
+             console.log(`[AssetGen] Starting native Android build for ${appName}...`);
+             const buildDir = path.join(process.cwd(), 'builds', brandName);
++            let signing = null, versionCode = job?.versionCode || 1, versionName = job?.versionName || '1.0.0';
+             const templateDir = path.join(process.cwd(), 'templates', 'android-base');
+             
+             try {
+@@ -290,15 +297,36 @@ export const generateAppAssets = async (user, jobId = null) => {
+                 const gradlePath = path.join(buildDir, 'app', 'build.gradle');
+                 let gradleContent = fs.readFileSync(gradlePath, 'utf8');
+                 gradleContent = gradleContent.replace('applicationId "com.mksubdata.app"', `applicationId "${packageName || `com.mksubdata.${brandName}`}"`);
+-                
+-                // Inject dynamic keystore path (OS independent) to avoid breaking on Linux/macOS or different directories
+-                const keystorePath = path.join(process.cwd(), 'certs', 'reseller-apps.jks').replace(/\\/g, '/');
+-                gradleContent = gradleContent.replace(
+-                    /storeFile file\('.*KEYSTORE_PATH_PLACEHOLDER.*'\)/, 
+-                    `storeFile file('${keystorePath}')`
+-                );
++
++                // Each reseller app is signed with its own dedicated upload key (never a shared/committed key)
++                signing = await ensureSigningKey(user._id, { appName, packageName });
++                const lastDone = await AppBuildJob.findOne({ resellerId: user._id, status: 'completed' }).sort({ versionCode: -1 }).select('versionCode');
++                versionCode = Math.max((lastDone?.versionCode || 0) + 1, job?.versionCode || 1);
++                versionName = job?.versionName || '1.0.' + (versionCode - 1);
++                if (job) await AppBuildJob.findByIdAndUpdate(jobId, { versionCode, versionName });
++
++                const gq = (v) => String(v).replace(/\\/g, '/').replace(/'/g, "\\'");
++                gradleContent = gradleContent
++                    .replace(/storeFile file\('.*?'\)/, `storeFile file('${gq(signing.storeFile)}')`)
++                    .replace(/storePassword\s+'.*?'/, `storePassword '${gq(signing.password)}'`)
++                    .replace(/keyAlias\s+'.*?'/, `keyAlias '${gq(signing.alias)}'`)
++                    .replace(/keyPassword\s+'.*?'/, `keyPassword '${gq(signing.password)}'`)
++                    .replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
++                    .replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
++                if (process.env.ANDROID_BUILD_TOOLS) {
++                    gradleContent = gradleContent.replace(/buildToolsVersion\s+"[^"]*"/, `buildToolsVersion "${process.env.ANDROID_BUILD_TOOLS}"`);
++                } else {
++                    gradleContent = gradleContent.replace(/\s*buildToolsVersion\s+"[^"]*"/, '');
++                }
+                 fs.writeFileSync(gradlePath, gradleContent);
+-                
++
++                const sdkDir = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
++                if (sdkDir) fs.writeFileSync(path.join(buildDir, 'local.properties'), `sdk.dir=${sdkDir.replace(/\\/g, '/')}\n`);
++
++                // Play Store: HTTPS only
++                const manifestPath = path.join(buildDir, 'app', 'src', 'main', 'AndroidManifest.xml');
++                fs.writeFileSync(manifestPath, fs.readFileSync(manifestPath, 'utf8').replace('android:usesCleartextTraffic="true"', 'android:usesCleartextTraffic="false"'));
++
+                 const mainActivityPath = path.join(buildDir, 'app', 'src', 'main', 'java', 'com', 'mksubdata', 'app', 'MainActivity.java');
+                 let javaContent = fs.readFileSync(mainActivityPath, 'utf8');
+                 javaContent = javaContent.replace('https://mksubdata.com', appUrl);
+@@ -307,6 +335,10 @@ export const generateAppAssets = async (user, jobId = null) => {
+                 const iconResPath = path.join(buildDir, 'app', 'src', 'main', 'res', 'drawable', 'ic_launcher.png');
+                 fs.copyFileSync(iconPath, iconResPath);
+                 
++                const javaOk = await new Promise(r => execFile('keytool', ['-help'], () => r(true)).on('error', () => r(false)));
++                if (!javaOk || !(process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT)) {
++                    throw new Error("The server's Android build tools (Java + Android SDK) are not installed. Please contact support.");
++                }
+                 await updateJob("Compiling Android Binaries (Gradle AssembleRelease)", 60, "Executing non-blocking background Gradle compilation...");
+                 const { exec } = await import('child_process');
+                 
+@@ -324,18 +356,18 @@ export const generateAppAssets = async (user, jobId = null) => {
+                     
+                     // Resolve gradle executable
+                     const customGradlePath = "C:\\gradle-8.5\\bin\\gradle.bat";
+-                    let gradleCmd = 'gradle';
++                    let gradleCmd = process.env.GRADLE_BIN ? `"${process.env.GRADLE_BIN}"` : 'gradle';
+                     if (isWindows && fs.existsSync(customGradlePath)) {
+                         gradleCmd = `"${customGradlePath}"`;
+                     } else if (isWindows) {
+                         gradleCmd = 'gradle.bat';
+                     }
+                     
+-                    const buildCmd = `${gradleCmd} assembleRelease --console=plain --no-daemon`;
++                    const buildCmd = `${gradleCmd} assembleRelease bundleRelease --console=plain --no-daemon`;
+                     console.log(`[AssetGen] Executing dynamic native build: ${buildCmd}`);
+                     
+                     // Execute Gradle and DO NOT swallow errors. A failed build must stop the pipeline.
+-                    await runExecAsync(buildCmd, { cwd: buildDir, env: { ...process.env, JAVA_OPTS: '-Xmx1024m' } });
++                    await runExecAsync(buildCmd, { cwd: buildDir, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, JAVA_OPTS: '-Xmx1536m' } });
+                     
+                     let sourceApk = path.join(buildDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
+                     if (!fs.existsSync(sourceApk)) sourceApk = path.join(buildDir, 'app', 'build', 'outputs', 'apk', 'release', 'app-release-unsigned.apk');
+@@ -343,6 +375,41 @@ export const generateAppAssets = async (user, jobId = null) => {
+                     if (fs.existsSync(sourceApk)) {
+                         fs.copyFileSync(sourceApk, path.join(userAssetsDir, 'app-release.apk'));
+                         console.log(`[AssetGen] Native build succeeded and APK moved securely.`);
++
++                        // --- AAB + Play Store documents (private, served only to the owner) ---
++                        await updateJob("Packaging AAB and Play Store documents", 80, "Collecting AAB bundle and generating submission documents...");
++                        const aabSrc = path.join(buildDir, 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab');
++                        if (!fs.existsSync(aabSrc)) throw new Error("Gradle finished but no AAB bundle was produced.");
++                        const privDir = path.join(APP_BUILDS_DIR, String(user._id), `v${versionCode}`);
++                        fs.rmSync(privDir, { recursive: true, force: true });
++                        fs.mkdirSync(path.join(privDir, 'store-assets'), { recursive: true });
++                        fs.copyFileSync(aabSrc, path.join(privDir, `${brandName}-release.aab`));
++                        fs.copyFileSync(path.join(userAssetsDir, 'app-release.apk'), path.join(privDir, `${brandName}-release.apk`));
++                        fs.copyFileSync(path.join(userAssetsDir, 'icon-512x512.png'), path.join(privDir, 'store-assets', 'icon-512.png'));
++                        fs.copyFileSync(path.join(userAssetsDir, 'feature_graphic.png'), path.join(privDir, 'store-assets', 'feature-graphic.png'));
++                        generateStoreDocs(path.join(privDir, 'documents'), {
++                            appName, packageName, versionName, versionCode, brand: brandName, tenantDomain,
++                            supportEmail: user.branding?.contactEmail || user.email,
++                            primaryColor, sha256: signing?.sha256
++                        });
++                        const archiverModule = await import('archiver');
++                        const ZipArchive = archiverModule.ZipArchive || archiverModule.default?.ZipArchive;
++                        const zipPath = path.join(privDir, `${brandName}-playstore-package-v${versionCode}.zip`);
++                        await new Promise((resolve, reject) => {
++                            const out = fs.createWriteStream(zipPath);
++                            const zip = new ZipArchive({ zlib: { level: 9 } });
++                            out.on('close', resolve); zip.on('error', reject); zip.pipe(out);
++                            zip.file(path.join(privDir, `${brandName}-release.aab`), { name: `${brandName}-release.aab` });
++                            zip.file(path.join(privDir, `${brandName}-release.apk`), { name: `${brandName}-release.apk` });
++                            zip.directory(path.join(privDir, 'store-assets'), 'store-assets');
++                            zip.directory(path.join(privDir, 'documents'), 'documents');
++                            zip.finalize();
++                        });
++                        // keep only the 5 most recent versions on disk
++                        const resellerDir = path.join(APP_BUILDS_DIR, String(user._id));
++                        fs.readdirSync(resellerDir).filter(d => /^v\d+$/.test(d)).sort((x, y) => Number(y.slice(1)) - Number(x.slice(1))).slice(5)
++                            .forEach(d => fs.rmSync(path.join(resellerDir, d), { recursive: true, force: true }));
++                        aabInfo = { versionCode, versionName, aabSize: (fs.statSync(path.join(privDir, `${brandName}-release.aab`)).size / (1024 * 1024)).toFixed(1) + ' MB' };
+                     } else {
+                         throw new Error("Gradle compilation succeeded but no APK artifact was found in the output directory.");
+                     }
+@@ -388,6 +455,14 @@ export const generateAppAssets = async (user, jobId = null) => {
+             screenshots: screenshots,
+             isReady: true,
+             lastGeneratedAt: new Date(),
++            ...(aabInfo ? {
++                aabUrl: '/api/reseller/app-build/download/aab',
++                docsUrl: '/api/reseller/app-build/download/docs',
++                packageZipUrl: '/api/reseller/app-build/download/package',
++                aabFileSize: aabInfo.aabSize,
++                versionCode: aabInfo.versionCode,
++                versionName: aabInfo.versionName
++            } : {}),
+             pwaUrl: `https://${tenantDomain}`
+         };
+ 
+@@ -397,6 +472,12 @@ export const generateAppAssets = async (user, jobId = null) => {
+             request.apkUrl = apkUrl;
+             request.apkFileSize = calculatedSize;
+             request.apkUploadedAt = new Date();
++            if (aabInfo) {
++                request.aabUrl = '/api/reseller/app-build/download/aab';
++                request.aabFileSize = aabInfo.aabSize;
++                request.aabUploadedAt = new Date();
++                request.appVersion = aabInfo.versionName;
++            }
+             request.status = 'APK Ready';
+             request.adminNotes = `Branded APK successfully generated and stored in cloud repository (${calculatedSize}).`;
+             await request.save();
+diff --git a/services/appDocsService.js b/services/appDocsService.js
+new file mode 100644
+index 0000000..f62f7c0
+--- /dev/null
++++ b/services/appDocsService.js
+@@ -0,0 +1,135 @@
++import fs from 'fs';
++import path from 'path';
++
++const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
++
++/**
++ * Writes the Google Play submission documents for a reseller app into outDir.
++ * Pure file generation - needs no Android tooling.
++ */
++export const generateStoreDocs = (outDir, a) => {
++    fs.mkdirSync(outDir, { recursive: true });
++    const w = (name, text) => fs.writeFileSync(path.join(outDir, name), text);
++    const site = `https://${a.tenantDomain}`;
++    const today = new Date().toISOString().slice(0, 10);
++    const short = a.shortDescription || `Buy airtime, data and pay bills fast with ${a.appName}.`;
++    const full = a.fullDescription || `${a.appName} lets you buy airtime and data, pay electricity bills and cable TV subscriptions, and manage your wallet from your phone.\n\nFeatures:\n- Instant airtime and data top-up\n- Electricity and cable TV payments\n- Secure wallet funding\n- Transaction history and receipts\n- Customer support from within the app\n\nSupport: ${a.supportEmail}`;
++
++    w('01-app-info.md', `# ${a.appName} - App Information
++
++| Field | Value |
++|---|---|
++| App name | ${a.appName} |
++| Package name (applicationId) | ${a.packageName} |
++| Version name | ${a.versionName} |
++| Version code | ${a.versionCode} (must be higher on every Play Store upload) |
++| Min Android version | 7.0 (API 24) |
++| Target Android version | 14 (API 34) |
++| Website loaded in app | ${site} |
++| Support email | ${a.supportEmail} |
++| Generated on | ${today} |
++| Upload key SHA-256 | ${a.sha256 || 'n/a'} |
++
++## Files in this package
++- \`${a.brand}-release.aab\` - upload THIS to Google Play (App bundle).
++- \`${a.brand}-release.apk\` - for direct install and testing on a phone.
++- \`store-assets/\` - app icon (512x512) and feature graphic (1024x500).
++- This folder - listing text, privacy policy, Data safety and content rating answers.
++`);
++
++    w('02-store-listing.md', `# Google Play Store Listing - copy these into Play Console
++
++**App name (max 30):** ${a.appName.slice(0, 30)}
++
++**Short description (max 80):**
++${short.slice(0, 80)}
++
++**Full description (max 4000):**
++
++${full}
++
++**Category:** Finance (or Tools)
++**Tags:** Finance
++**Contact email:** ${a.supportEmail}
++**Website:** ${site}
++**Privacy policy URL:** ${site}/privacy-policy  (page MUST be live before you submit - see 03-privacy-policy.html)
++
++## Graphics
++- App icon 512x512: store-assets/icon-512.png
++- Feature graphic 1024x500: store-assets/feature-graphic.png
++- Phone screenshots (2-8, REQUIRED): take real screenshots of your app on a phone. Generated mock-ups are not accepted by Google.
++`);
++
++    w('03-privacy-policy.html', `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(a.appName)} Privacy Policy</title>
++<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 16px;line-height:1.6;color:#1f2937}h1,h2{color:#111827}</style></head><body>
++<h1>${esc(a.appName)} Privacy Policy</h1>
++<p>Last updated: ${today}</p>
++<p>${esc(a.appName)} ("we", "us") provides airtime, data and bill-payment services through our mobile app and website ${esc(site)}. This policy explains what information we collect and how we use it.</p>
++<h2>Information we collect</h2>
++<ul><li><strong>Account information:</strong> name, phone number, email address.</li>
++<li><strong>Transaction information:</strong> purchases, wallet funding and payment references.</li>
++<li><strong>Device information:</strong> device type and app version, for security and troubleshooting.</li>
++<li><strong>Biometric sign-in:</strong> if you enable fingerprint/face login, matching is done by your phone. We do not receive or store your biometric data.</li></ul>
++<h2>How we use it</h2>
++<p>To provide and secure the service, process payments, prevent fraud, give customer support and meet legal obligations.</p>
++<h2>Sharing</h2>
++<p>We share information only with payment processors and network/utility providers needed to complete your transactions, and where required by law. We do not sell your personal information.</p>
++<h2>Security and retention</h2>
++<p>Data is sent over encrypted connections. We keep records as long as your account is active or as required by law.</p>
++<h2>Your rights and account deletion</h2>
++<p>You can request access, correction or deletion of your data, and deletion of your account, by emailing <a href="mailto:${esc(a.supportEmail)}">${esc(a.supportEmail)}</a>.</p>
++<h2>Children</h2>
++<p>The service is not intended for children under 13.</p>
++<h2>Contact</h2>
++<p>${esc(a.appName)} - <a href="mailto:${esc(a.supportEmail)}">${esc(a.supportEmail)}</a></p>
++</body></html>
++`);
++
++    w('04-data-safety-guide.md', `# Play Console > App content > Data safety (suggested answers)
++
++Review every answer for your business before submitting. You are responsible for their accuracy.
++
++- Does the app collect or share user data? **Yes**
++- Is all data encrypted in transit? **Yes** (HTTPS)
++- Can users request data deletion? **Yes** - by email to ${a.supportEmail}; also provide a web URL for deletion requests.
++
++| Data type | Collected | Shared | Purpose |
++|---|---|---|---|
++| Name | Yes | No | Account management |
++| Email address | Yes | No | Account management, support |
++| Phone number | Yes | Yes (network/payment providers, to complete purchases) | App functionality |
++| Purchase history | Yes | No | App functionality |
++| Financial info (payment references) | Yes | Yes (payment processor) | App functionality, fraud prevention |
++| Device or other IDs | Yes | No | Security, fraud prevention |
++
++Biometrics: handled by the phone OS; not collected by the app.
++`);
++
++    w('05-content-rating-and-declarations.md', `# Other Play Console declarations (suggested)
++
++- **App access:** login required - give Google a working test account (email + password) under App content > App access.
++- **Ads:** No ads.
++- **Content rating questionnaire:** category "Utility / Productivity". No violence, sexual content, gambling or user-generated content -> expect "Everyone".
++- **Target audience:** 18 and over.
++- **Financial features:** the app sells airtime/data and bill payments and holds a wallet balance. Select the matching options under "Financial features". If Google asks for it, be ready to show your business registration.
++- **Government app / News app / Health:** No.
++- **Developer account:** Google requires a one-off $25 registration fee. New personal accounts must run a closed test with at least 12 testers for 14 days before applying for production.
++`);
++
++    w('06-upload-checklist.md', `# Upload checklist
++
++1. Create your Google Play developer account (play.google.com/console) and pay the one-off fee.
++2. Create app > name "${a.appName}", language, App, Free.
++3. Make sure ${site}/privacy-policy is live (publish 03-privacy-policy.html there).
++4. Complete: App access, Ads, Content rating, Target audience, Data safety (use files 04 and 05).
++5. Store listing: copy text from 02-store-listing.md, upload icon, feature graphic and 2+ real phone screenshots.
++6. Production or Testing > Create release > keep "Play App Signing" ON > upload \`${a.brand}-release.aab\`.
++7. Roll out. Review usually takes from a few hours to several days.
++
++## For future updates
++Press "Build" again in your dashboard. The version code goes up automatically (this build: ${a.versionCode}). Upload the new .aab as a new release. The app is signed with a dedicated key for your app that we keep safe on our server; Google also re-signs it with Play App Signing.
++
++## Important Google Play policy note
++This app displays your website (${site}) inside a native Android shell. Google can reject apps that only wrap a website with no extra value. The app includes native biometric login support; keep your site fast, mobile-friendly and with a working privacy policy and account-deletion option.
++`);
++};
+diff --git a/services/appSigningService.js b/services/appSigningService.js
+new file mode 100644
+index 0000000..38c56c8
+--- /dev/null
++++ b/services/appSigningService.js
+@@ -0,0 +1,73 @@
++import crypto from 'crypto';
++import fs from 'fs';
++import path from 'path';
++import { execFile } from 'child_process';
++import { promisify } from 'util';
++import AppSigningKey from '../models/AppSigningKey.js';
++
++const execFileAsync = promisify(execFile);
++
++export const KEYS_DIR = process.env.APP_KEYS_DIR || path.join(process.cwd(), 'app-keys');
++
++const secret = () => {
++    const s = process.env.APP_KEY_SECRET || process.env.JWT_SECRET;
++    if (!s) throw new Error('APP_KEY_SECRET (or JWT_SECRET) must be set to protect app signing keys.');
++    return crypto.scryptSync(s, 'app-signing-keys-v1', 32);
++};
++
++const encrypt = (plain) => {
++    const iv = crypto.randomBytes(12);
++    const c = crypto.createCipheriv('aes-256-gcm', secret(), iv);
++    const enc = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
++    return [iv, c.getAuthTag(), enc].map(b => b.toString('base64')).join('.');
++};
++
++const decrypt = (blob) => {
++    const [iv, tag, enc] = blob.split('.').map(p => Buffer.from(p, 'base64'));
++    const d = crypto.createDecipheriv('aes-256-gcm', secret(), iv);
++    d.setAuthTag(tag);
++    return Buffer.concat([d.update(enc), d.final()]).toString('utf8');
++};
++
++const safe = (s) => String(s || '').replace(/[^A-Za-z0-9 .\-]/g, '').trim() || 'App';
++
++/**
++ * Returns { storeFile, alias, password, sha256 } for the reseller, creating a
++ * dedicated keystore the first time (so every reseller app has its own key).
++ */
++export const ensureSigningKey = async (resellerId, { appName, packageName }) => {
++    const id = String(resellerId);
++    if (!/^[0-9a-fA-F]{24}$/.test(id)) throw new Error('Invalid reseller id for signing key.');
++    fs.mkdirSync(KEYS_DIR, { recursive: true, mode: 0o700 });
++    const storeFile = path.join(KEYS_DIR, `${id}.jks`);
++
++    const existing = await AppSigningKey.findOne({ resellerId: id }).select('+encryptedPassword');
++    if (existing && fs.existsSync(storeFile)) {
++        return { storeFile, alias: existing.alias, password: decrypt(existing.encryptedPassword), sha256: existing.sha256Fingerprint };
++    }
++    if (existing && !fs.existsSync(storeFile)) {
++        throw new Error('Signing key record exists but keystore file is missing. Restore it from backup before building (a new key would break Play Store updates).');
++    }
++
++    const password = crypto.randomBytes(24).toString('base64url');
++    const alias = 'upload';
++    await execFileAsync('keytool', [
++        '-genkeypair', '-keystore', storeFile, '-storetype', 'PKCS12',
++        '-alias', alias, '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
++        '-storepass', password, '-keypass', password,
++        '-dname', `CN=${safe(appName)}, O=${safe(appName)}, C=NG`
++    ], { timeout: 60000 });
++    fs.chmodSync(storeFile, 0o600);
++
++    let sha256 = '';
++    try {
++        const { stdout } = await execFileAsync('keytool', ['-list', '-v', '-keystore', storeFile, '-storepass', password, '-alias', alias], { timeout: 30000 });
++        sha256 = (stdout.match(/SHA256:\s*([0-9A-F:]+)/i) || [])[1] || '';
++    } catch { /* fingerprint is informational */ }
++
++    await AppSigningKey.create({
++        resellerId: id, alias, encryptedPassword: encrypt(password),
++        sha256Fingerprint: sha256, createdForPackage: packageName
++    });
++    return { storeFile, alias, password, sha256 };
++};
+diff --git a/services/jobQueueService.js b/services/jobQueueService.js
+index 812e627..400b019 100644
+--- a/services/jobQueueService.js
++++ b/services/jobQueueService.js
+@@ -11,7 +11,7 @@ import Notification from "../models/Notification.js";
+ 
+ class AppJobQueue {
+     constructor() {
+-        this.concurrency = 3;
++        this.concurrency = process.env.ENABLE_EXPERIMENTAL_NATIVE_GRADLE === 'true' ? 1 : 3; // Gradle builds are RAM-heavy
+         this.activeJobs = 0;
+         this.isProcessing = false;
+         this.pollInterval = 5000; // Poll every 5 seconds
+@@ -103,12 +103,12 @@ class AppJobQueue {
+     }
+ 
+     async executeJob(job) {
+-        const timeoutMs = 10 * 60 * 1000; // 10 minute timeout
++        const timeoutMs = 25 * 60 * 1000; // 25 minute timeout (first Gradle run downloads dependencies)
+         let timeoutHandle;
+ 
+         const timeoutPromise = new Promise((_, reject) => {
+             timeoutHandle = setTimeout(() => {
+-                reject(new Error("Build process timed out after 10 minutes."));
++                reject(new Error("Build process timed out after 25 minutes."));
+             }, timeoutMs);
+         });
+ 
+diff --git a/templates/android-base/app/build.gradle b/templates/android-base/app/build.gradle
+index b01c71f..f83ddb6 100644
+--- a/templates/android-base/app/build.gradle
++++ b/templates/android-base/app/build.gradle
+@@ -18,9 +18,9 @@ android {
+     signingConfigs {
+         release {
+             storeFile file('KEYSTORE_PATH_PLACEHOLDER')
+-            storePassword 'mksubdata2024'
++            storePassword 'REPLACED_AT_BUILD'
+             keyAlias 'reseller_alias'
+-            keyPassword 'mksubdata2024'
++            keyPassword 'REPLACED_AT_BUILD'
+         }
+     }
+     buildTypes {
