@@ -22,7 +22,10 @@ import {
   MessageCircle,
   Phone,
   MapPin,
-  Mail
+  Mail,
+  CheckCircle2,
+  Lock,
+  KeyRound
 } from 'lucide-react';
 import { getSiteName, getSiteSupportEmail } from '../utils/whiteLabelHelper';
 import vtuMockup from '../assets/vtu-app-mockup.png';
@@ -62,10 +65,20 @@ const CTALink = ({ to, previewMode, className, children, onClick, style }) =>
 
 const STAT_ICONS = [Activity, Clock, Zap, ShieldCheck];
 const ORDER = {
-  modern: ['stats', 'features', 'about', 'preview', 'steps', 'why', 'faq'],
-  bold: ['features', 'stats', 'about', 'steps', 'why', 'preview', 'faq'],
-  minimal: ['features', 'about', 'steps', 'why', 'faq', 'stats', 'preview'],
-  spotlight: ['stats', 'preview', 'features', 'about', 'why', 'steps', 'faq'],
+  modern: ['trust', 'features', 'bills', 'preview', 'wallet', 'stats', 'steps', 'security', 'about', 'why', 'faq'],
+  bold: ['trust', 'features', 'wallet', 'bills', 'steps', 'security', 'about', 'why', 'preview', 'faq'],
+  minimal: ['features', 'bills', 'steps', 'wallet', 'about', 'why', 'security', 'faq'],
+  spotlight: ['trust', 'preview', 'features', 'bills', 'wallet', 'security', 'steps', 'about', 'why', 'faq'],
+};
+
+// Extra detail shown on each service card (tag + supported providers + action word)
+const SERVICE_META = {
+  data: { tag: 'Best rates', nets: 'MTN · Airtel · Glo · 9mobile', act: 'Buy Data' },
+  airtime: { tag: 'Instant top-up', nets: 'MTN · Airtel · Glo · 9mobile', act: 'Buy Airtime' },
+  electricity: { tag: 'Instant tokens', nets: 'All prepaid & postpaid DisCos', act: 'Pay Electricity' },
+  cable: { tag: 'Fast renewal', nets: 'DStv · GOtv · StarTimes', act: 'Renew TV' },
+  exam: { tag: 'Instant PINs', nets: 'WAEC · NECO · JAMB', act: 'Buy Exam Pins' },
+  wallet: { tag: 'Bank transfer', nets: 'Funds reflect automatically', act: 'Fund Wallet' },
 };
 
 const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
@@ -204,20 +217,91 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
     features: (
       <section id="features" className="saas-section" key="features">
         <div className="saas-section-header">
-          <h2 className="saas-section-title">{layout === 'minimal' ? `What you can do with ${siteName}` : 'Everything you need'}</h2>
-          <p className="saas-section-subtitle">A comprehensive suite designed to make your daily digital transactions effortless and cost-effective.</p>
+          <span className="sf-eyebrow">What you can buy</span>
+          <h2 className="saas-section-title">{layout === 'minimal' ? `What you can do with ${siteName}` : 'Complete digital services at your fingertips'}</h2>
+          <p className="saas-section-subtitle">Data, airtime and everyday bills - paid from one wallet and delivered in seconds.</p>
         </div>
-        <div className="saas-features-grid">
-          {cfg.services.map((s) => {
-            const Icon = ICONS[s.icon];
+        <div className="sf-svc-grid">
+          {cfg.services.map((s2) => {
+            const Icon = ICONS[s2.icon]; const m = SERVICE_META[s2.id] || {};
             return (
-              <div className="saas-feature-card" key={s.id}>
-                <div className="saas-feature-icon"><Icon size={24} /></div>
-                <h3>{s.title}</h3>
-                <p>{s.text}</p>
-              </div>
+              <CTALink to="/signup" previewMode={previewMode} className="sf-svc-card" key={s2.id}>
+                <div className="sf-svc-top"><span className="sf-svc-ico"><Icon size={22} /></span>{m.tag && <span className="sf-svc-tag">{m.tag}</span>}</div>
+                <h3>{s2.title}</h3>
+                <p>{s2.text}</p>
+                {m.nets && <div className="sf-svc-nets">{m.nets}</div>}
+                <span className="sf-svc-act">{m.act || 'Get started'} <ArrowRight size={14} /></span>
+              </CTALink>
             );
           })}
+        </div>
+      </section>
+    ),
+    trust: (
+      <section className="saas-section sf-trust3" key="trust">
+        <div className="sf-trust3-grid">
+          <div className="sf-trust3-card"><span className="sf-trust3-ico"><Zap size={20} /></span><div><h3>Automated instant delivery</h3><p>Orders are processed by the system the moment you pay - no waiting for a person.</p></div></div>
+          <div className="sf-trust3-card"><span className="sf-trust3-ico"><ShieldCheck size={20} /></span><div><h3>Safe, secure payments</h3><p>Your wallet is protected by your own password and transaction PIN.</p></div></div>
+          <div className="sf-trust3-card"><span className="sf-trust3-ico"><Headphones size={20} /></span><div><h3>Real customer support</h3><p>Questions about an order? Reach the team by WhatsApp or email any time.</p></div></div>
+        </div>
+      </section>
+    ),
+    bills: show('features') && (
+      <section className="saas-section sf-row" key="bills">
+        <div className="sf-row-inner">
+          <div className="sf-row-panel sf-row-panel-tiles">
+            {cfg.services.slice(0, 6).map((s2) => { const Icon = ICONS[s2.icon]; return <div className="sf-mini-tile" key={s2.id}><Icon size={22} /><span>{s2.title}</span></div>; })}
+          </div>
+          <div className="sf-row-text">
+            <span className="sf-eyebrow">Everyday essentials</span>
+            <h2>Pay all your bills in one place</h2>
+            <p>Stop switching between apps and shops. Top up, subscribe and pay from a single wallet, any time of the day.</p>
+            <ul className="sf-checks">
+              <li><CheckCircle2 size={18} /> All major networks and providers supported</li>
+              <li><CheckCircle2 size={18} /> Instant confirmation and receipt for every order</li>
+              <li><CheckCircle2 size={18} /> Full transaction history in your account</li>
+            </ul>
+            <CTALink to="/signup" previewMode={previewMode} className="saas-btn-primary">{cfg.ctaText} <ArrowRight size={16} /></CTALink>
+          </div>
+        </div>
+      </section>
+    ),
+    wallet: show('features') && (
+      <section className="saas-section sf-row sf-row-rev" key="wallet">
+        <div className="sf-row-inner">
+          <div className="sf-row-panel sf-row-panel-wallet">
+            <div className="sf-acct">
+              <div className="sf-acct-label">Your dedicated account</div>
+              <div className="sf-acct-num">•••• ••• •••</div>
+              <div className="sf-acct-name">{siteName} wallet</div>
+              <div className="sf-acct-ok"><CheckCircle2 size={16} /> Credited automatically after transfer</div>
+            </div>
+          </div>
+          <div className="sf-row-text">
+            <span className="sf-eyebrow">Wallet funding</span>
+            <h2>Fund your wallet by simple bank transfer</h2>
+            <p>Get your own account number when you sign up. Send money from any bank app and your wallet is credited automatically - no receipts to upload.</p>
+            <ul className="sf-checks">
+              <li><CheckCircle2 size={18} /> Works with any Nigerian bank</li>
+              <li><CheckCircle2 size={18} /> Credited automatically, day or night</li>
+              <li><CheckCircle2 size={18} /> Use your balance for any service</li>
+            </ul>
+            <CTALink to="/signup" previewMode={previewMode} className="saas-btn-primary">Get my account number <ArrowRight size={16} /></CTALink>
+          </div>
+        </div>
+      </section>
+    ),
+    security: show('why') && (
+      <section className="sf-security" key="security">
+        <div className="sf-security-inner">
+          <h2>Your security is our priority</h2>
+          <p>Built so you can pay with confidence.</p>
+          <div className="sf-security-grid">
+            <div><Lock size={26} /><h4>Encrypted connection</h4><span>Every page runs over HTTPS</span></div>
+            <div><KeyRound size={26} /><h4>Transaction PIN</h4><span>Your own PIN approves each payment</span></div>
+            <div><Mail size={26} /><h4>Verified accounts</h4><span>Email confirmation for new accounts</span></div>
+            <div><Clock size={26} /><h4>Instant receipts</h4><span>A record of every transaction</span></div>
+          </div>
         </div>
       </section>
     ),
@@ -240,6 +324,8 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
           <div className="saas-device-frame">
             <img src={vtuMockup} alt="Platform Dashboard" className="saas-preview-img" loading="lazy" />
           </div>
+          <div className="sf-float sf-float-a"><CheckCircle2 size={16} /> Data purchase successful</div>
+          <div className="sf-float sf-float-b"><Wallet size={16} /> Wallet funded instantly</div>
         </div>
       </section>
     ),
