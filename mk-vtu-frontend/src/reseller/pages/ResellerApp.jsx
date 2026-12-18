@@ -674,7 +674,7 @@ const ResellerApp = ({ user, refreshUser }) => {
                         </div>
 
                         <h2>Building Your Branded App</h2>
-                        <p className="status-hero-sub">We are working on your mobile deployment request.</p>
+                        <p className="status-hero-sub">Your app is built automatically from your store profile.</p>
 
                         {/* Status Label Pill */}
                         <div className={`lifecycle-status-pill ${isSuccessStatus ? 'success' : isErrorStatus ? 'error' : 'processing'}`}>
@@ -730,16 +730,29 @@ const ResellerApp = ({ user, refreshUser }) => {
                         {/* Delivery Timers & Artifact Downloader center */}
                         <div className="lifecycle-side-cards">
                             
+                            {/* Old / stuck request: one click starts the automatic build */}
+                            {['Pending Review', 'Revision Required', 'Build Failed', 'Failed Build'].includes(currentStatus) && !(buildInfo?.job && ['queued', 'processing'].includes(buildInfo.job.status)) && (
+                                <div className="ready-artifact-card animate-bounce-in">
+                                    <h3>{currentStatus === 'Pending Review' ? 'Build your app automatically' : 'Build your app again'}</h3>
+                                    <p style={{ margin: '8px 0 14px', opacity: 0.85 }}>
+                                        Your store name, logo and colors are used automatically. You get the Play Store AAB, APK, screenshots and documents in about 15-30 minutes.
+                                    </p>
+                                    <button className="premium-upgrade-btn" onClick={startAutoBuild} disabled={autoStarting}>
+                                        {autoStarting ? 'Starting...' : (currentStatus === 'Pending Review' ? 'Generate My App' : 'Rebuild My App')} <ArrowRight size={18} />
+                                    </button>
+                                </div>
+                            )}
+
                             {/* Estimated Delivery Timer Countdown support */}
-                            {!isSuccessStatus && !isErrorStatus && (
+                            {!isSuccessStatus && !isErrorStatus && currentStatus !== 'Pending Review' && (
                                 <div className="countdown-timer-card animate-slide-up">
                                     <div className="timer-header-wrap">
                                         <Clock size={20} color="#2563EB" className="animate-pulse" />
                                         <span>Estimated Target Delivery</span>
                                     </div>
-                                    <h3 className="timer-highlight">Within {estimatedTime}</h3>
+                                    <h3 className="timer-highlight">About 15-30 minutes</h3>
                                     <p className="timer-expl">
-                                        Our mobile optimization crew ensures all high-resolution transparent elements compile seamlessly. Feel free to log out or leave this workspace; background processing persists reliably.
+                                        Your app is built automatically on our server, one after another. You can leave this page; the build continues and the files appear here when ready.
                                     </p>
                                     <div className="progress-bar-thin">
                                         <div className="progress-bar-fill" style={{ width: `${(activeStageIndex + 1) * 16.6}%` }}></div>
