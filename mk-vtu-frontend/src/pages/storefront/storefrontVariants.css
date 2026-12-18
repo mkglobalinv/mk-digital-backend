@@ -29,7 +29,7 @@
 .sf-layout-bold .saas-hero-bg-gradient, .sf-layout-bold .saas-hero-bg-glow { display: none; }
 .sf-layout-bold .saas-hero-title { color: #fff; font-size: clamp(2.4rem, 7vw + 0.8rem, 4.6rem); }
 .sf-layout-bold .saas-hero-subtitle { color: rgba(255,255,255,0.88); max-width: 640px; }
-.sf-layout-bold .saas-gradient-text { background: linear-gradient(transparent 64%, rgba(255,255,255,0.28) 64%); -webkit-text-fill-color: #fff; color: #fff; padding: 0 6px; }
+.sf-layout-bold .saas-gradient-text { background: none; -webkit-text-fill-color: rgba(255,255,255,0.78); color: rgba(255,255,255,0.78); }
 .sf-layout-bold .saas-hero .saas-btn-primary { background: #fff; color: var(--theme-primary); }
 .sf-layout-bold .saas-hero .saas-btn-secondary { background: rgba(255,255,255,0.12); color: #fff; border-color: rgba(255,255,255,0.4); }
 .sf-layout-bold .saas-hero .sf-wa-btn { background: rgba(255,255,255,0.12) !important; color: #fff !important; border-color: rgba(255,255,255,0.4) !important; }

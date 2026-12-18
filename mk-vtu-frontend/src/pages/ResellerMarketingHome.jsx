@@ -29,6 +29,7 @@ import vtuMockup from '../assets/vtu-app-mockup.png';
 import resellerHeroSupport from '../assets/reseller-hero-support.jpg';
 import './ResellerMarketingHome.css';
 import './storefront/storefrontVariants.css';
+import './storefront/storefrontPolish.css';
 import { resolveStorefront } from './storefront/storefrontConfig';
 
 const ICONS = { Wifi, Smartphone, Lightbulb, Tv, GraduationCap, Wallet };
@@ -85,6 +86,17 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
     window.addEventListener('scroll', handleScroll);
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
+
+  // Gentle scroll-reveal for sections below the first screen.
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return undefined;
+    const els = Array.from(document.querySelectorAll('.saas-container > section:not(.saas-hero)'));
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('sf-in'); io.unobserve(e.target); } });
+    }, { threshold: 0.08 });
+    els.forEach((el) => { el.classList.add('sf-reveal'); io.observe(el); });
+    return () => io.disconnect();
+  }, [layout]);
 
   const closeMobileMenu = () => setMobileMenuOpen(false);
   const show = (k) => cfg.sections[k] !== false;
@@ -340,6 +352,12 @@ const ResellerMarketingHome = ({ siteInfo, previewMode = false }) => {
           {cfg.ctaText}
         </CTALink>
       </section>
+
+      {/* MOBILE ACTION BAR */}
+      <div className="sf-mbar">
+        <CTALink to="/login" previewMode={previewMode} className="sf-mbar-in">Login</CTALink>
+        <CTALink to="/signup" previewMode={previewMode} className="sf-mbar-up">{cfg.ctaText}</CTALink>
+      </div>
 
       {/* FOOTER */}
       <footer className="saas-footer">
